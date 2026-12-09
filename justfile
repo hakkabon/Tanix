@@ -244,6 +244,7 @@ servers-sbsa:
         --package tanix-counter --package tanix-clock --package tanix-ramfs \
         --package tanix-shell --package tanix-libdrv --package tanix-net \
         --package tanix-ping --package tanix-pong --package tanix-sec \
+        --package tanix-fs --package tanix-can \
         --target {{TARGET}}
 
 # Build the kernel for sbsa-ref (feature sbsa-ref: EL3-reset boot, EL3

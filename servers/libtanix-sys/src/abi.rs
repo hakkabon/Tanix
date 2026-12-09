@@ -130,5 +130,54 @@ pub const M_FS_LIST: u32 = 0x080A; // data[0]=entry offset
 pub const M_FS_LIST_REPLY: u32 = 0x080B; // data[0]=1|0 (end), data[1,2]=name (8 chars), data[3]=is_dir, data[4]=size
 pub const M_FS_FD_INVALID: u32 = 0xFFFF_FFFF;
 
+/// CAN server (`can`) — Phase 26.  Bridges the UART link to the Arduino
+/// Venturo Q STM32 co-processor (SLCAN-binary wire format, see
+/// `docs/CAN_PROTOCOL.md`) and exposes a subscription-based IPC interface
+/// to Tanix servers and apps.
+///
+///   M_CAN_OPEN(flags)           → chan
+///   M_CAN_CLOSE(chan)           → ok
+///   M_CAN_SEND(chan, id, …)     → ok, seq, reason
+///   M_CAN_SUBSCRIBE(chan, f, m) → ok, sub_id
+///   M_CAN_UNSUBSCRIBE(chan, …) → ok
+///   M_CAN_RECV (poll/push)      → chan, id, dlc, payload
+///   M_CAN_GET_STATUS(chan)      → bus state + counters
+///   M_CAN_CONFIG(chan, …)       → M_CAN_STATUS (privileged, once)
+pub const M_CAN_OPEN: u32 = 0x0900;
+pub const M_CAN_OPEN_REPLY: u32 = 0x0901;
+pub const M_CAN_CLOSE: u32 = 0x0902;
+pub const M_CAN_DONE: u32 = 0x0903;
+pub const M_CAN_SEND: u32 = 0x0904;
+pub const M_CAN_RECV: u32 = 0x0905;
+pub const M_CAN_SUBSCRIBE: u32 = 0x0906;
+pub const M_CAN_UNSUBSCRIBE: u32 = 0x0907;
+pub const M_CAN_STATUS: u32 = 0x0908;
+pub const M_CAN_GET_STATUS: u32 = 0x0909;
+pub const M_CAN_CONFIG: u32 = 0x090A;
+pub const M_CAN_ERROR: u32 = 0x090B;
+pub const M_CAN_SEND_CONT: u32 = 0x090C;
+pub const M_CAN_RECV_CONT: u32 = 0x090D;
+
+/// CAN channel-open flags (M_CAN_OPEN data[0]).
+pub const CAN_OPEN_TX_ENABLE: u32 = 1 << 0;
+pub const CAN_OPEN_ERROR_NOTIFY: u32 = 1 << 1;
+
+/// CAN send/recv frame ID encoding (M_CAN_SEND data[1], mirrors the
+/// SLCAN-binary wire encoding for CAN IDs in `docs/CAN_PROTOCOL.md` §2.4):
+///   bits [28:0] = CAN ID (11-bit standard in [10:0], 29-bit extended in [28:0])
+///   bit  [29]   = IDE (1 = extended 29-bit frame)
+///   bit  [30]   = RTR (remote frame)
+///   bit  [31]   = FD_BRS on send / Tx-done notification on receive
+pub const CAN_ID_MASK: u32 = 0x1FFF_FFFF;
+pub const CAN_IDE: u32 = 1 << 29;
+pub const CAN_RTR: u32 = 1 << 30;
+pub const CAN_BRS: u32 = 1 << 31;
+
+/// CAN bus states (M_CAN_STATUS data[1]).
+pub const CAN_BUS_ERROR_ACTIVE: u32 = 0;
+pub const CAN_BUS_ERROR_PASSIVE: u32 = 1;
+pub const CAN_BUS_OFF: u32 = 2;
+pub const CAN_BUS_STOPPED: u32 = 3;
+
 /// Maximum string payload carried inside a message (28 chars + NUL).
 pub const MAX_INLINE_STR: usize = 28;

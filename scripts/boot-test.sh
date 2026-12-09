@@ -73,7 +73,9 @@ case "${MACHINE}" in
         ;;
 esac
 [[ -n "${SMP}" ]] && QEMU_ARGS+=(-smp "${SMP}")
-QEMU_ARGS+=("${QEMU_EXTRA[@]}")
+# bash 3.2 (macOS) chokes on "${QEMU_EXTRA[@]}" for an empty array under
+# set -u — guard the expansion behind a length check.
+[[ ${#QEMU_EXTRA[@]} -gt 0 ]] && QEMU_ARGS+=("${QEMU_EXTRA[@]}")
 
 echo "Booting (${MACHINE}): ${KERNEL}"
 echo "  qemu-system-aarch64 ${QEMU_ARGS[*]}"

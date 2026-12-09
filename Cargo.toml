@@ -27,6 +27,7 @@ members = [
     "servers/ping",
     "servers/pong",
     "servers/sec",
+    "servers/can",
 ]
 
 [workspace.package]

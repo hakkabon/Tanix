@@ -1179,6 +1179,11 @@ fn kmain(dtb: usize) -> ! {
         let fs = server::spawn_by_name("fs");
         log::info!("phase 20: filesystem server spawned (fs={:?})", fs);
 
+        // Phase 26: the CAN server (SLCAN-binary loopback until the
+        // Arduino Venturo Q link lands — see docs/CAN_PROTOCOL.md).
+        let can = server::spawn_by_name("can");
+        log::info!("phase 26: CAN server spawned (can={:?})", can);
+
         // Enable the EL1 physical-timer interrupt (PPI 30) and arm the
         // periodic 1 ms tick (preemption + SYS_SLEEP wake-ups).
         arch::aarch64::gic::enable_irq(30);

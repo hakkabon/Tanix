@@ -167,6 +167,7 @@ static SERVER_BINS: &[(&str, &[u8])] = &[
     ("pong", include_bytes!(env!("TANIX_PONG_BIN_PATH"))),
     ("sec", include_bytes!(env!("TANIX_SEC_BIN_PATH"))),
     ("fs", include_bytes!(env!("TANIX_FS_BIN_PATH"))),
+    ("can", include_bytes!(env!("TANIX_CAN_BIN_PATH"))),
 ];
 
 #[cfg(not(feature = "embed-servers"))]
@@ -205,6 +206,7 @@ pub const SERVER_BASES: &[(&str, usize)] = &[
     ("pong",    0x411E_0000),
     ("sec",     0x4120_0000),
     ("fs",      0x4122_0000),
+    ("can",     0x4124_0000),
 ];
 
 /// Phase 16: the fixed link bases above are chosen for the `virt` machine's
@@ -267,6 +269,7 @@ pub const SERVER_PRIOS: &[(&str, u8)] = &[
     ("pong",     96),
     ("sec",      96),
     ("fs",       96),
+    ("can",      96),
     ("hog",     192),
 ];
 
