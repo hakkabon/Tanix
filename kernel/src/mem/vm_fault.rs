@@ -73,10 +73,7 @@ pub fn resolve_user_fault(far: usize, esr: u64) -> bool {
     if in_class(d, DFSC_TT_FIRST) {
         // Translation fault: find the covering region and repair it.
         for r in regions.iter() {
-            if r.kind == REGION_STACK
-                && page >= r.base
-                && page < r.base + r.pages * PAGE_SIZE
-            {
+            if r.kind == REGION_STACK && page >= r.base && page < r.base + r.pages * PAGE_SIZE {
                 unsafe {
                     page_table::map_user_frame(ttbr0, page, page, page_table::FLAGS_USER_RWX);
                 }
@@ -84,10 +81,7 @@ pub fn resolve_user_fault(far: usize, esr: u64) -> bool {
                 handled = true;
                 break;
             }
-            if r.kind == REGION_DEMAND
-                && page >= r.base
-                && page < r.base + r.pages * PAGE_SIZE
-            {
+            if r.kind == REGION_DEMAND && page >= r.base && page < r.base + r.pages * PAGE_SIZE {
                 // Alias the shared zero page COW; the follow-up write of a
                 // zero-fill pop splits it into a private frame.
                 unsafe {

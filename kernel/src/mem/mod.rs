@@ -9,6 +9,7 @@
 
 pub mod frame;
 pub mod page_table;
+pub mod user;
 pub mod vm_fault;
 
 /// Physical address type alias — makes intent clearer than a raw `usize`.

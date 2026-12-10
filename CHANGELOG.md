@@ -7,8 +7,14 @@ original phase labels as historical milestone names. Entries before the
 changelog was introduced were not tracked contemporaneously, so
 dates/groupings are best-effort.
 
-## [Unreleased] — CAN-FD IPC and shipped-feature docs
+## [Unreleased] — CAN-FD IPC, syscall hardening, and shipped-feature docs
 
+- Hardened the syscall boundary: every EL0 buffer is validated
+  page-by-page (EL0 access, write permission, Normal memory), read and
+  write copies go through translated physical addresses, and the complete
+  range is checked before a partial write.  Secure-service buffers are
+  staged in kernel memory before the SMC so the EL3 monitor never
+  dereferences a user VA.  Bad pointers return `-EFAULT`.
 - Completed `servers/can`: bidirectional SLCAN-binary codec, CAN-FD
   payloads up to 64 bytes, `M_CAN_RESET`, long-frame send/receive
   continuations, filtered poll and push receive, batched `M_CAN_RECV`,

@@ -32,16 +32,16 @@ pub fn init() {
 // ── ESR_EL1 exception class (EC) field — bits [31:26] ────────────────────────
 
 const ESR_EC_SHIFT: u64 = 26;
-const ESR_EC_MASK:  u64 = 0x3F;
+const ESR_EC_MASK: u64 = 0x3F;
 
 #[inline]
 fn esr_ec(esr: u64) -> u64 {
     (esr >> ESR_EC_SHIFT) & ESR_EC_MASK
 }
 
-const EC_HVC64:          u64 = 0x16; // HVC from AArch64
-const EC_IABT_LOWER:     u64 = 0x20; // Instruction abort from lower EL
-const EC_DABT_LOWER:     u64 = 0x24; // Data abort from lower EL (ARM ARM EC 0x24; 0x25 = current-EL)
+const EC_HVC64: u64 = 0x16; // HVC from AArch64
+const EC_IABT_LOWER: u64 = 0x20; // Instruction abort from lower EL
+const EC_DABT_LOWER: u64 = 0x24; // Data abort from lower EL (ARM ARM EC 0x24; 0x25 = current-EL)
 
 // ── IRQ handler ───────────────────────────────────────────────────────────────
 
@@ -189,12 +189,16 @@ unsafe fn kill_faulting_task(esr: u64, elr: u64, far: u64) -> ! {
     let id = sched.current_id();
     log::error!(
         "EL0 fault: task {:?} '{}' ESR={:#010x} ELR={:#018x} FAR={:#018x} — killed",
-        id, name, esr, elr, far
+        id,
+        name,
+        esr,
+        elr,
+        far
     );
     sched.set_state(idx, TaskState::Zombie);
     if let Some(t) = sched.task_at_mut(idx) {
         t.recv_blocked = false;
-        t.recv_buf = core::ptr::null_mut();
+        t.recv_buf = 0;
     }
 
     // Switch to the next runnable task (this core's idle slot when nothing

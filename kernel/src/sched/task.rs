@@ -27,7 +27,7 @@
 //! slot in `crate::smp`; CPU 0's idle fallback is the boot context
 //! (slot 0), each secondary has a dedicated idle task slot.
 
-use super::{BootInfo, Message, PendingSend, StagedSend, TaskId, TaskState, M_ANY};
+use super::{BootInfo, PendingSend, StagedSend, TaskId, TaskState, M_ANY};
 use crate::mem::PAGE_SIZE;
 use crate::sync::SpinLock;
 
@@ -196,8 +196,9 @@ pub struct Task {
     pub recv_blocked: bool,
     /// Sender filter of the pending `receive` (M_ANY = any sender).
     pub recv_filter: i32,
-    /// Buffer the pending `receive` wants its message copied into.
-    pub recv_buf: *mut Message,
+    /// User virtual address of the buffer the pending `receive` wants its
+    /// message copied into (validated before the task blocks).
+    pub recv_buf: u64,
     /// Senders blocked because their `send` could not rendezvous yet.
     pub pending_senders: [Option<PendingSend>; MAX_PENDING_SENDERS],
     /// Task we are blocked in `send` on because its `pending_senders`
@@ -242,7 +243,7 @@ impl Task {
             cpu_affinity: Some(0), // slot 0 = CPU 0's boot context only
             recv_blocked: false,
             recv_filter: M_ANY,
-            recv_buf: core::ptr::null_mut(),
+            recv_buf: 0,
             pending_senders: [None, None],
             send_full_wait: None,
             boot: BootInfo {
@@ -272,7 +273,7 @@ impl Task {
             cpu_affinity: None,
             recv_blocked: false,
             recv_filter: M_ANY,
-            recv_buf: core::ptr::null_mut(),
+            recv_buf: 0,
             pending_senders: [None, None],
             send_full_wait: None,
             boot: BootInfo {

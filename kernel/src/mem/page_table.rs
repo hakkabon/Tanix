@@ -14,8 +14,8 @@
 //!
 //! Each table is exactly one 4 KiB page (512 × 8-byte entries).
 
-use super::{PhysAddr, VirtAddr, PAGE_SIZE};
 use super::frame::alloc_frame;
+use super::{PhysAddr, VirtAddr, PAGE_SIZE};
 
 // ── Descriptor flags ─────────────────────────────────────────────────────────
 
@@ -37,6 +37,8 @@ pub const DESC_AP_RW_EL1: u64 = 0b00 << 6; // R/W at EL1, no access EL0
 pub const DESC_AP_RO_EL1: u64 = 0b10 << 6; // R/O at EL1, no access EL0
 /// R/W at EL1 and EL0 — the EL0 task's own pages (Phase 6).
 pub const DESC_AP_RW_EL0: u64 = 0b01 << 6;
+/// Mask covering both AP[2:1] bits.
+pub const DESC_AP_MASK: u64 = 0b11 << 6;
 
 // UXN / PXN — execute-never bits
 pub const DESC_UXN: u64 = 1 << 54;
@@ -47,24 +49,15 @@ pub const ATTR_NORMAL: u64 = 0 << 2; // index 0 = Normal WB/WA
 pub const ATTR_DEVICE: u64 = 1 << 2; // index 1 = Device-nGnRnE
 
 /// A complete set of page-table descriptor flags for a normal kernel page.
-pub const FLAGS_KERNEL_RWX: u64 = DESC_VALID
-    | DESC_PAGE
-    | DESC_AF
-    | DESC_SH_INNER
-    | DESC_AP_RW_EL1
-    | ATTR_NORMAL;
+pub const FLAGS_KERNEL_RWX: u64 =
+    DESC_VALID | DESC_PAGE | DESC_AF | DESC_SH_INNER | DESC_AP_RW_EL1 | ATTR_NORMAL;
 
 /// Read-only kernel page (for .rodata sections — Phase 4).
 pub const FLAGS_KERNEL_RO: u64 = FLAGS_KERNEL_RWX | DESC_PXN | DESC_UXN;
 
 /// Device MMIO mapping: non-executable, non-cacheable.
-pub const FLAGS_DEVICE: u64 = DESC_VALID
-    | DESC_PAGE
-    | DESC_AF
-    | DESC_AP_RW_EL1
-    | DESC_UXN
-    | DESC_PXN
-    | ATTR_DEVICE;
+pub const FLAGS_DEVICE: u64 =
+    DESC_VALID | DESC_PAGE | DESC_AF | DESC_AP_RW_EL1 | DESC_UXN | DESC_PXN | ATTR_DEVICE;
 
 // ── Block descriptor flags (L2, 2 MiB) ───────────────────────────────────────
 //
@@ -74,38 +67,22 @@ pub const FLAGS_DEVICE: u64 = DESC_VALID
 // page-table frames need to be allocated after the MMU is live.
 
 /// Normal (WB/WA cacheable) 2 MiB block, RW at EL1.
-pub const FLAGS_BLOCK_NORMAL: u64 = DESC_VALID
-    | DESC_AF
-    | DESC_SH_INNER
-    | DESC_AP_RW_EL1
-    | ATTR_NORMAL;
+pub const FLAGS_BLOCK_NORMAL: u64 =
+    DESC_VALID | DESC_AF | DESC_SH_INNER | DESC_AP_RW_EL1 | ATTR_NORMAL;
 
 /// Device-nGnRnE 2 MiB block for MMIO windows (non-executable).
-pub const FLAGS_BLOCK_DEVICE: u64 = DESC_VALID
-    | DESC_AF
-    | DESC_AP_RW_EL1
-    | DESC_UXN
-    | DESC_PXN
-    | ATTR_DEVICE;
+pub const FLAGS_BLOCK_DEVICE: u64 =
+    DESC_VALID | DESC_AF | DESC_AP_RW_EL1 | DESC_UXN | DESC_PXN | ATTR_DEVICE;
 
 /// Normal (WB/WA cacheable) 4 KiB page, RW at EL1 **and EL0**, executable
 /// by EL0 — the body of a server's private region (Phase 6).
-pub const FLAGS_USER_RWX: u64 = DESC_VALID
-    | DESC_PAGE
-    | DESC_AF
-    | DESC_SH_INNER
-    | DESC_AP_RW_EL0
-    | ATTR_NORMAL;
+pub const FLAGS_USER_RWX: u64 =
+    DESC_VALID | DESC_PAGE | DESC_AF | DESC_SH_INNER | DESC_AP_RW_EL0 | ATTR_NORMAL;
 
 /// Device-nGnRnE 4 KiB page, RW at EL1 and EL0, non-executable — MMIO
 /// windows granted to a trusted server (the display server's virtio-mmio).
-pub const FLAGS_USER_DEVICE: u64 = DESC_VALID
-    | DESC_PAGE
-    | DESC_AF
-    | DESC_AP_RW_EL0
-    | DESC_UXN
-    | DESC_PXN
-    | ATTR_DEVICE;
+pub const FLAGS_USER_DEVICE: u64 =
+    DESC_VALID | DESC_PAGE | DESC_AF | DESC_AP_RW_EL0 | DESC_UXN | DESC_PXN | ATTR_DEVICE;
 
 // ── Copy-on-write marker bit (Phase 19) ───────────────────────────────────────
 
@@ -121,13 +98,8 @@ pub const DESC_COW_TAG: u64 = 1 << 11;
 
 /// Shared read-only page (EL0 and EL1), carrying the COW tag — used for the
 /// shared zero page (demand filling) and for COW-mapped frame runs.
-pub const FLAGS_USER_COW: u64 = DESC_VALID
-    | DESC_PAGE
-    | DESC_AF
-    | DESC_SH_INNER
-    | (0b11 << 6)
-    | DESC_COW_TAG
-    | ATTR_NORMAL;
+pub const FLAGS_USER_COW: u64 =
+    DESC_VALID | DESC_PAGE | DESC_AF | DESC_SH_INNER | (0b11 << 6) | DESC_COW_TAG | ATTR_NORMAL;
 
 /// The physical frame every zero-fill demand page initially aliases
 /// (Phase 19).  A write to it is caught, the COW split copies this page
@@ -153,7 +125,9 @@ pub struct PageTable {
 
 impl PageTable {
     pub const fn empty() -> Self {
-        Self { entries: [0u64; 512] }
+        Self {
+            entries: [0u64; 512],
+        }
     }
 
     pub fn zero(&mut self) {
@@ -175,10 +149,22 @@ impl PageTable {
 
 // ── Index helpers ─────────────────────────────────────────────────────────────
 
-#[inline] pub fn l0_idx(va: VirtAddr) -> usize { (va >> 39) & 0x1FF }
-#[inline] pub fn l1_idx(va: VirtAddr) -> usize { (va >> 30) & 0x1FF }
-#[inline] pub fn l2_idx(va: VirtAddr) -> usize { (va >> 21) & 0x1FF }
-#[inline] pub fn l3_idx(va: VirtAddr) -> usize { (va >> 12) & 0x1FF }
+#[inline]
+pub fn l0_idx(va: VirtAddr) -> usize {
+    (va >> 39) & 0x1FF
+}
+#[inline]
+pub fn l1_idx(va: VirtAddr) -> usize {
+    (va >> 30) & 0x1FF
+}
+#[inline]
+pub fn l2_idx(va: VirtAddr) -> usize {
+    (va >> 21) & 0x1FF
+}
+#[inline]
+pub fn l3_idx(va: VirtAddr) -> usize {
+    (va >> 12) & 0x1FF
+}
 
 // ── Root table ────────────────────────────────────────────────────────────────
 
@@ -277,8 +263,16 @@ pub unsafe fn map_range(paddr: PhysAddr, size: usize, flags: u64) {
 /// # Safety
 /// Frame allocator must be initialised.
 pub unsafe fn map_block(vaddr: VirtAddr, paddr: PhysAddr, size: usize, flags: u64) {
-    assert_eq!(vaddr & (2 * 1024 * 1024 - 1), 0, "map_block: vaddr unaligned");
-    assert_eq!(paddr & (2 * 1024 * 1024 - 1), 0, "map_block: paddr unaligned");
+    assert_eq!(
+        vaddr & (2 * 1024 * 1024 - 1),
+        0,
+        "map_block: vaddr unaligned"
+    );
+    assert_eq!(
+        paddr & (2 * 1024 * 1024 - 1),
+        0,
+        "map_block: paddr unaligned"
+    );
 
     let l0 = core::ptr::addr_of_mut!(KERNEL_L0);
     let l1 = ensure_table(l0, l0_idx(vaddr));
@@ -286,7 +280,10 @@ pub unsafe fn map_block(vaddr: VirtAddr, paddr: PhysAddr, size: usize, flags: u6
 
     let mut offset = 0;
     while offset < size {
-        (*l2).set_entry(l2_idx(vaddr + offset), (paddr as u64 + offset as u64) | flags);
+        (*l2).set_entry(
+            l2_idx(vaddr + offset),
+            (paddr as u64 + offset as u64) | flags,
+        );
         offset += 2 * 1024 * 1024;
     }
 }
@@ -373,7 +370,10 @@ pub unsafe fn map_user_pages(root: PhysAddr, va: usize, size: usize, flags: u64)
             // NS, AP, SH, AF, nG, UXN, PXN) and switch the type bit to PAGE.
             let fill_flags = (l2e & (0xFFF | DESC_UXN | DESC_PXN)) | DESC_PAGE;
             for i in 0..512 {
-                (*l3).set_entry(i, (block_base as u64 + (i as u64 * PAGE_SIZE as u64)) | fill_flags);
+                (*l3).set_entry(
+                    i,
+                    (block_base as u64 + (i as u64 * PAGE_SIZE as u64)) | fill_flags,
+                );
             }
             (*l2).set_entry(l2_idx(cur), (l3 as u64) | DESC_VALID | DESC_TABLE);
         }
@@ -434,6 +434,53 @@ pub unsafe fn read_user_page(root: PhysAddr, va: usize) -> u64 {
     (*l3).entry(l3_idx(va))
 }
 
+/// Translate `va` through the table rooted at `root`, returning the final
+/// physical address (including the page offset) and the final descriptor.
+///
+/// Supports 1 GiB and 2 MiB block descriptors as well as 4 KiB pages, so
+/// callers can validate ranges that use either mapping granularity.  Only
+/// the descriptor is returned; permission checks belong to the caller.
+///
+/// # Safety
+/// `root` must be a valid task table (phys).
+pub unsafe fn translate_user(root: PhysAddr, va: usize) -> Option<(PhysAddr, u64)> {
+    const PAGE_MASK: u64 = 0x0000_FFFF_FFFF_F000;
+    const L2_BLOCK_MASK: u64 = 0x0000_FFFF_FFE0_0000;
+    const L1_BLOCK_MASK: u64 = 0x0000_FFFF_C000_0000;
+
+    let l0e = (*(root as *const PageTable)).entry(l0_idx(va));
+    if l0e & DESC_VALID == 0 || l0e & DESC_TABLE == 0 {
+        return None;
+    }
+    let l1 = (l0e & PAGE_MASK) as *const PageTable;
+    let l1e = (*l1).entry(l1_idx(va));
+    if l1e & DESC_VALID == 0 {
+        return None;
+    }
+    if l1e & DESC_TABLE == 0 {
+        // 1 GiB block.
+        let pa = (l1e & L1_BLOCK_MASK) as usize + (va & 0x3FFF_FFFF);
+        return Some((pa, l1e));
+    }
+    let l2 = (l1e & PAGE_MASK) as *const PageTable;
+    let l2e = (*l2).entry(l2_idx(va));
+    if l2e & DESC_VALID == 0 {
+        return None;
+    }
+    if l2e & DESC_TABLE == 0 {
+        // 2 MiB block.
+        let pa = (l2e & L2_BLOCK_MASK) as usize + (va & 0x1F_FFFF);
+        return Some((pa, l2e));
+    }
+    let l3 = (l2e & PAGE_MASK) as *const PageTable;
+    let l3e = (*l3).entry(l3_idx(va));
+    // A level-3 descriptor must carry the page encoding (bits[1:0] = 0b11).
+    if l3e & (DESC_VALID | DESC_PAGE) != (DESC_VALID | DESC_PAGE) {
+        return None;
+    }
+    Some(((l3e & PAGE_MASK) as usize + (va & (PAGE_SIZE - 1)), l3e))
+}
+
 /// Overwrite the level-3 descriptor for `va` in the table rooted at `root`
 /// and flush the TLB (Phase 19).  The old entry must be a valid page
 /// descriptor (COW split / AF fixup both rewrite existing pages).
@@ -456,12 +503,19 @@ pub unsafe fn write_user_page(root: PhysAddr, va: usize, entry: u64) {
 /// # Safety
 /// `root` must be a valid task table and `va` 2 MiB-aligned.
 pub unsafe fn set_user_block(root: PhysAddr, va: usize, flags: u64) {
-    debug_assert_eq!(va & (2 * 1024 * 1024 - 1), 0, "set_user_block: va unaligned");
+    debug_assert_eq!(
+        va & (2 * 1024 * 1024 - 1),
+        0,
+        "set_user_block: va unaligned"
+    );
     let l0 = root as *mut PageTable;
     let l1 = ensure_table(l0, l0_idx(va));
     let l2 = ensure_table(l1, l1_idx(va));
     let e = (*l2).entry(l2_idx(va));
-    assert!(e & DESC_VALID != 0 && e & DESC_TABLE == 0, "set_user_block: no block");
+    assert!(
+        e & DESC_VALID != 0 && e & DESC_TABLE == 0,
+        "set_user_block: no block"
+    );
     (*l2).set_entry(l2_idx(va), (e & 0x0000_FFFF_FFFF_F000) | flags);
     // Real hardware (Phase 16): flush the TLB after the descriptor change.
     super::super::arch::aarch64::cache::tlb_flush_all();

@@ -55,6 +55,27 @@ done
 architectural (most servers allocate once at startup and never free)
 rather than a gap.
 
+## User-pointer validation
+
+Every buffer argument crossing the EL0→EL1 boundary is checked against
+the caller's page tables before it is dereferenced (`kernel/src/mem/user.rs`):
+
+- the address and `address + len` must stay inside the 48-bit TTBR0 range;
+- every page needs a valid, access-flagged final descriptor;
+- reads require EL0 access; writes require an EL0 read/write descriptor
+  (COW/read-only pages are rejected, so the kernel cannot write a shared
+  frame behind the fault handler's back);
+- Device-nGnRnE mappings are rejected — MMIO has read/write side effects;
+- copies go through the translated physical address under `SCHED_LOCK`,
+  and a complete range is validated before the first byte is written.
+
+`send`, `receive`, `spawn`, `exec`, `log`, `attest`, and the secure-store /
+keybox syscalls return `-14` (`EFAULT`) for a bad pointer.  `who` keeps its
+`-1` lookup-failure convention, and an over-long task name or log string
+returns `-5` / truncates.  Secure-service buffers are staged in kernel
+memory before the SMC, so the EL3 monitor never receives a user VA (which
+would be wrong for non-identity demand-paged mappings).
+
 ## Known coverage gaps (candidates for future work, not bugs)
 
 - **`SYS_WAIT_IRQ`** is used by `display` and `libtanix-drv`. The `net`

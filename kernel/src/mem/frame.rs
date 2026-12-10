@@ -105,10 +105,9 @@ impl FrameAllocator {
         if end <= begin {
             return;
         }
-        let begin_idx = Self::phys_to_idx(begin, self.ram_start, self.ram_size)
-            .unwrap_or(0);
-        let end_idx = Self::phys_to_idx(end, self.ram_start, self.ram_size)
-            .unwrap_or(self.total_frames);
+        let begin_idx = Self::phys_to_idx(begin, self.ram_start, self.ram_size).unwrap_or(0);
+        let end_idx =
+            Self::phys_to_idx(end, self.ram_start, self.ram_size).unwrap_or(self.total_frames);
         for i in begin_idx..end_idx.min(self.total_frames) {
             self.set_used(i);
         }

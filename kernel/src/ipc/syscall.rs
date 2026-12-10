@@ -38,7 +38,7 @@
 //! landing while the lock was held would spin forever on the same core),
 //! and `SYS_YIELD` / `SYS_EXIT` re-acquire the lock themselves.
 
-use crate::mem::{frame, page_table, PAGE_SIZE};
+use crate::mem::{frame, page_table, user, PAGE_SIZE};
 use crate::sched::task::{
     context_switch_unlock, current_ttbr0, kill_task_locked, poke_idle_secondaries, sched_lock,
     Scheduler,
@@ -119,28 +119,31 @@ unsafe fn with_ttbr0<T>(ttbr0: u64, f: impl FnOnce() -> T) -> T {
 
 // ── IPC ───────────────────────────────────────────────────────────────────────
 
-/// Deliver `msg` (a pointer valid under the *current* table — the
-/// sender's) into `dst`'s receive buffer, stamping `src`.
+/// Deliver `msg` (already copied out of the sender's address space) into
+/// `dst`'s receive buffer, stamping `src`.
 ///
-/// `dst.recv_buf` lives in the receiver's own address space, so the copy
-/// is performed with the receiver's table temporarily active.
+/// The receiver's buffer was validated when it blocked in `receive`; this
+/// copy translates it again through the receiver's page table and writes
+/// the physical pages, so no TTBR0 switch is needed.  Returns `Err` if the
+/// receiver's mapping changed and the buffer is no longer writable.
 ///
 /// # Safety
-/// `dst` must be a live, blocked-in-receive task; `msg` must point to a
-/// valid message in the caller's address space.
-unsafe fn deliver(dst: &mut crate::sched::task::Task, src: u32, msg: *const Message) {
-    let out = dst.recv_buf;
-    let saved = *msg; // read under the current (sender's) table
-    with_ttbr0(dst.ttbr0, || {
-        let mut m = saved;
-        m.src = src;
-        core::ptr::write_volatile(out, m);
-    });
+/// `dst` must be a live, blocked-in-receive task.
+unsafe fn deliver(dst: &mut crate::sched::task::Task, src: u32, msg: &Message) -> Result<(), ()> {
+    let mut m = *msg;
+    m.src = src;
+    user::copy_to_user(
+        dst.ttbr0,
+        dst.recv_buf,
+        &m as *const Message as *const u8,
+        core::mem::size_of::<Message>(),
+    )?;
     dst.recv_blocked = false;
     dst.state = TaskState::Ready;
     // Phase 11: the receiver may be picked up by a parked secondary —
     // poke them so the wake does not wait for the next tick on this core.
     poke_idle_secondaries();
+    Ok(())
 }
 
 /// Park the current task (its state must already be Blocked / Zombie) and
@@ -161,7 +164,21 @@ unsafe fn switch_away(sched: &mut Scheduler, from_idx: usize, switched: &mut boo
 }
 
 /// `send(dst, msg)` syscall.
-unsafe fn sys_send(dst: u32, msg: *const Message, switched: &mut bool) -> i32 {
+unsafe fn sys_send(dst: u32, msg: u64, switched: &mut bool) -> i32 {
+    // Snapshot the message once; every later use is the kernel copy, so a
+    // user pointer can never be re-dereferenced after validation.
+    let mut m = Message::new(0);
+    if user::copy_from_user(
+        current_ttbr0(),
+        &mut m as *mut Message as *mut u8,
+        msg,
+        core::mem::size_of::<Message>(),
+    )
+    .is_err()
+    {
+        return user::EFAULT;
+    }
+
     let sched = crate::sched::task::scheduler();
     let me = sched.current_id().0;
     let my_idx = crate::smp::current_idx();
@@ -182,7 +199,9 @@ unsafe fn sys_send(dst: u32, msg: *const Message, switched: &mut bool) -> i32 {
     if dst_blocked && (dst_filter == M_ANY || dst_filter == me as i32) {
         // Rendezvous: receiver is waiting for us — copy directly.
         let dst_task = sched.task_at_mut(dst_idx).unwrap();
-        deliver(dst_task, me, msg);
+        if deliver(dst_task, me, &m).is_err() {
+            return user::EFAULT;
+        }
         sched.set_woken(dst_idx);
         log::trace!("ipc: {} → {} rendezvous (direct)", me, dst);
         return 0;
@@ -202,7 +221,7 @@ unsafe fn sys_send(dst: u32, msg: *const Message, switched: &mut bool) -> i32 {
         let dst_task = sched.task_at_mut(dst_idx).unwrap();
         match dst_task.pending_senders.iter_mut().find(|s| s.is_none()) {
             Some(slot) => {
-                *slot = Some(PendingSend { src: me, msg: *msg });
+                *slot = Some(PendingSend { src: me, msg: m });
                 true
             }
             None => false, // receiver's send queue full
@@ -215,7 +234,11 @@ unsafe fn sys_send(dst: u32, msg: *const Message, switched: &mut bool) -> i32 {
         log::trace!("ipc: {} → {} queue full, staging send", me, dst);
         {
             let t = sched.task_at_mut(my_idx).unwrap();
-            t.send_full_wait = Some(StagedSend { dst, src: me, msg: *msg });
+            t.send_full_wait = Some(StagedSend {
+                dst,
+                src: me,
+                msg: m,
+            });
             t.state = TaskState::Blocked;
         }
         switch_away(sched, my_idx, switched);
@@ -229,13 +252,18 @@ unsafe fn sys_send(dst: u32, msg: *const Message, switched: &mut bool) -> i32 {
 }
 
 /// `receive(filter, out)` syscall.  Returns the sender's id (or -errno).
-unsafe fn sys_receive(filter: i32, out: *mut Message, switched: &mut bool) -> i32 {
+unsafe fn sys_receive(filter: i32, out: u64, switched: &mut bool) -> i32 {
+    let ttbr0 = current_ttbr0();
+    if user::validate(ttbr0, out, core::mem::size_of::<Message>(), true).is_err() {
+        return user::EFAULT;
+    }
+
     let sched = crate::sched::task::scheduler();
     let my_idx = crate::smp::current_idx();
     let my_id = sched.current_id().0;
 
     // Any pending sender already waiting for us?  The parked message is a
-    // value copy, valid under *our* table — no switch needed.
+    // kernel value copy; deliver it through the validated user buffer.
     let pending = {
         let t = sched.task_at_mut(my_idx).unwrap();
         let mut found = None;
@@ -253,7 +281,16 @@ unsafe fn sys_receive(filter: i32, out: *mut Message, switched: &mut bool) -> i3
     if let Some(p) = pending {
         let mut m = p.msg;
         m.src = p.src;
-        core::ptr::write_volatile(out, m);
+        if user::copy_to_user(
+            ttbr0,
+            out,
+            &m as *const Message as *const u8,
+            core::mem::size_of::<Message>(),
+        )
+        .is_err()
+        {
+            return user::EFAULT;
+        }
         if let Some(src_idx) = sched.task_idx(TaskId(p.src)) {
             let t = sched.task_at_mut(src_idx).unwrap();
             if t.state != TaskState::Zombie {
@@ -276,14 +313,23 @@ unsafe fn sys_receive(filter: i32, out: *mut Message, switched: &mut bool) -> i3
         let Some(t) = sched.task_at_mut(idx) else {
             continue;
         };
-        let hit = t.send_full_wait.is_some_and(|s| {
-            s.dst == my_id && (filter == M_ANY || s.src == filter as u32)
-        });
+        let hit = t
+            .send_full_wait
+            .is_some_and(|s| s.dst == my_id && (filter == M_ANY || s.src == filter as u32));
         if hit && t.state != TaskState::Zombie {
             let s = t.send_full_wait.take().unwrap();
             let mut m = s.msg;
             m.src = s.src;
-            core::ptr::write_volatile(out, m);
+            if user::copy_to_user(
+                ttbr0,
+                out,
+                &m as *const Message as *const u8,
+                core::mem::size_of::<Message>(),
+            )
+            .is_err()
+            {
+                return user::EFAULT;
+            }
             t.state = TaskState::Ready;
             sched.set_woken(idx);
             log::trace!("ipc: {} delivers staged send from {}", my_idx, s.src);
@@ -292,9 +338,9 @@ unsafe fn sys_receive(filter: i32, out: *mut Message, switched: &mut bool) -> i3
         }
     }
 
-    // Nothing available — block until a sender rendezvouses with us.  Our
-    // `out` buffer is stored as a pointer into *our* address space; the
-    // kernel switches to our table when it must write it.
+    // Nothing available — block until a sender rendezvouses with us.  The
+    // buffer was validated above; `deliver` re-checks it against our table
+    // when the message actually arrives.
     {
         let t = sched.task_at_mut(my_idx).unwrap();
         t.recv_blocked = true;
@@ -305,34 +351,42 @@ unsafe fn sys_receive(filter: i32, out: *mut Message, switched: &mut bool) -> i3
     switch_away(sched, my_idx, switched);
 
     // Resumed: the sender already copied the message into our buffer.
-    (*out).src as i32
+    // Read only the kernel-visible sender stamp through the same check.
+    let mut m = Message::new(0);
+    if user::copy_from_user(
+        ttbr0,
+        &mut m as *mut Message as *mut u8,
+        out,
+        core::mem::size_of::<Message>(),
+    )
+    .is_err()
+    {
+        return user::EFAULT;
+    }
+    m.src as i32
 }
 
 // ── Process-management syscalls ───────────────────────────────────────────────
 
-/// Read a NUL-terminated string from the caller's address space (the
-/// caller's table is active, so plain reads are fine) into `buf`, returning
-/// it as a `&str` (or `None` if it is too long / not valid UTF-8).
-unsafe fn read_cstr(mut p: *const u8, buf: &mut [u8]) -> Option<&str> {
-    let mut n = 0usize;
-    while n < buf.len() {
-        let b = *p;
-        if b == 0 {
-            return core::str::from_utf8(&buf[..n]).ok();
-        }
-        buf[n] = b;
-        n += 1;
-        p = p.add(1);
-    }
-    None
+/// Copy a task/image name out of the caller's address space.  Returns the
+/// string slice or a syscall error (`EFAULT` for a bad pointer, `-E2BIG`
+/// for a name that does not fit in the 16-byte ABI buffer).
+unsafe fn read_name(name: u64, buf: &mut [u8; 16]) -> Result<&str, i32> {
+    let n = match user::copy_cstr_from_user(current_ttbr0(), name, buf) {
+        Ok(n) => n,
+        Err(user::EFAULT) => return Err(user::EFAULT),
+        Err(_) => return Err(-5),
+    };
+    core::str::from_utf8(&buf[..n]).map_err(|_| -5)
 }
 
 /// `spawn(name) -> new task id | -errno`.  Name is a NUL-terminated string
-/// in the caller's memory (the caller's table is active — plain deref).
-unsafe fn sys_spawn(name: *const u8) -> i32 {
+/// in the caller's memory.
+unsafe fn sys_spawn(name: u64) -> i32 {
     let mut buf = [0u8; 16];
-    let Some(s) = read_cstr(name, &mut buf) else {
-        return -5; // too long / not UTF-8
+    let s = match read_name(name, &mut buf) {
+        Ok(s) => s,
+        Err(e) => return e,
     };
     match crate::server::spawn_by_name_locked(s) {
         Ok(id) => id.0 as i32,
@@ -344,10 +398,11 @@ unsafe fn sys_spawn(name: *const u8) -> i32 {
 /// registry and start it, *replacing* any live instance of the same image
 /// (the images link at fixed addresses, so at most one instance can run).
 /// Returns the new task id (or -errno).
-unsafe fn sys_exec(name: *const u8) -> i32 {
+unsafe fn sys_exec(name: u64) -> i32 {
     let mut buf = [0u8; 16];
-    let Some(s) = read_cstr(name, &mut buf) else {
-        return -5; // too long / not UTF-8
+    let s = match read_name(name, &mut buf) {
+        Ok(s) => s,
+        Err(e) => return e,
     };
     // Exec replaces: retire a live task of the same name first (its image
     // region is reloaded below — it must not be running when we zero it).
@@ -369,10 +424,11 @@ unsafe fn sys_exec(name: *const u8) -> i32 {
 }
 
 /// `who(name) -> task id | -1`.
-unsafe fn sys_who(name: *const u8) -> i32 {
+unsafe fn sys_who(name: u64) -> i32 {
     let mut buf = [0u8; 16];
-    let Some(s) = read_cstr(name, &mut buf) else {
-        return -1;
+    let s = match read_name(name, &mut buf) {
+        Ok(s) => s,
+        Err(_) => return -1,
     };
     let sched = crate::sched::task::scheduler();
     for t in sched.task_slots().iter().flatten() {
@@ -412,10 +468,20 @@ unsafe fn sys_alloc_frames(pages: u32) -> u64 {
     };
     let ttbr0 = current_ttbr0();
     if ttbr0 != 0 {
-        page_table::map_user_pages(ttbr0 as usize, base, pages as usize * PAGE_SIZE, page_table::FLAGS_USER_RWX);
+        page_table::map_user_pages(
+            ttbr0 as usize,
+            base,
+            pages as usize * PAGE_SIZE,
+            page_table::FLAGS_USER_RWX,
+        );
         page_table::flush_tlb();
     }
-    log::trace!("alloc_frames: {} pages → {:#x} (ttbr0={:#x})", pages, base, ttbr0);
+    log::trace!(
+        "alloc_frames: {} pages → {:#x} (ttbr0={:#x})",
+        pages,
+        base,
+        ttbr0
+    );
     base as u64
 }
 
@@ -476,7 +542,11 @@ unsafe fn sys_map_device(phys: u64, pages: u64) -> i32 {
     // Kernel view: Device-nGnRnE, non-executable (map_page is a no-op if a
     // covering block already exists — nothing pre-maps these windows).
     for i in 0..pages as usize {
-        page_table::map_page(base + i * PAGE_SIZE, base + i * PAGE_SIZE, page_table::FLAGS_DEVICE);
+        page_table::map_page(
+            base + i * PAGE_SIZE,
+            base + i * PAGE_SIZE,
+            page_table::FLAGS_DEVICE,
+        );
     }
 
     // Caller's view: EL0-visible device memory (identity VA == phys).
@@ -599,7 +669,11 @@ unsafe fn sys_map_cap(idx: u64) -> u64 {
     }
     // Kernel view (windowed maps for windows the boot pre-map does not cover).
     for i in 0..size.div_ceil(PAGE_SIZE) {
-        page_table::map_page(base + i * PAGE_SIZE, base + i * PAGE_SIZE, page_table::FLAGS_DEVICE);
+        page_table::map_page(
+            base + i * PAGE_SIZE,
+            base + i * PAGE_SIZE,
+            page_table::FLAGS_DEVICE,
+        );
     }
     // Caller's view.
     let ttbr0 = current_ttbr0();
@@ -645,10 +719,7 @@ unsafe fn sys_share_frames(base: u64, pages: u32, task: u32) -> i32 {
         );
     });
     page_table::flush_tlb();
-    log::trace!(
-        "share_frames: {:#x}+{} pages → task {}",
-        base, pages, task
-    );
+    log::trace!("share_frames: {:#x}+{} pages → task {}", base, pages, task);
     0
 }
 
@@ -755,37 +826,43 @@ unsafe fn sys_wait_irq(irq: u32) -> i32 {
 /// its own address space; a global barrier is the safe one-size-fits-all
 /// for a microkernel syscall that takes no address).
 fn sys_cache_sync() -> u64 {
-     unsafe {
-         core::arch::asm!(
-             "dsb ish",
-             "ic iallu",
-             "dsb ish",
-             "isb",
-             options(nostack)
-         );
-     }
-     0
- }
+    unsafe {
+        core::arch::asm!("dsb ish", "ic iallu", "dsb ish", "isb", options(nostack));
+    }
+    0
+}
 
 /// Phase 17: EL3 attestation of the calling task's own image.
 ///
 /// The kernel quotes `[image_base, image_end)` — the very bytes the
 /// server's loader wrote into its region — bound to the caller's `nonce`,
 /// and returns digest + MAC in `out[0..2]`.  `out` must be 16 writable
-/// bytes (EL0 memory of the caller).  Returns 0, or -1 (no image bounds —
-/// kernel context or exec'd task — or the monitor rejected the request).
-///
-/// # Safety
-/// `out` must be a valid 16-byte writable region.
-unsafe fn sys_attest(out: *mut [u64; 2], nonce: u64) -> i64 {
-    if out.is_null() {
-        return -1;
+/// bytes (EL0 memory of the caller).  The quote is built in a kernel
+/// buffer and copied out only after the monitor succeeds.  Returns 0, -1
+/// (no image bounds / monitor rejection), or `EFAULT`.
+unsafe fn sys_attest(out: u64, nonce: u64) -> i64 {
+    let ttbr0 = current_ttbr0();
+    if out == 0 || user::validate(ttbr0, out, 16, true).is_err() {
+        return user::EFAULT as i64;
     }
     let (base, end) = crate::sched::task::current_image_range();
     if base == 0 || end <= base {
         return -1;
     }
-    crate::arch::aarch64::monitor::attest(base, end - base, nonce, unsafe { &mut *out })
+    let mut quote = [0u64; 2];
+    let rc = crate::arch::aarch64::monitor::attest(base, end - base, nonce, &mut quote);
+    if rc == 0
+        && user::copy_to_user(
+            ttbr0,
+            out,
+            quote.as_ptr() as *const u8,
+            core::mem::size_of::<[u64; 2]>(),
+        )
+        .is_err()
+    {
+        return user::EFAULT as i64;
+    }
+    rc
 }
 
 /// `irq_pending(irq) -> 1|0` — Phase 10.  Non-blocking sibling of
@@ -832,25 +909,122 @@ unsafe fn sys_sleep(ms: u32, switched: &mut bool) -> i32 {
 
 // ── Logging syscall ───────────────────────────────────────────────────────────
 
-/// `log(level, msg)` — kernel log line prefixed with the sender's name.
-unsafe fn sys_log(level: u32, msg: *const u8) {
-    let name = crate::sched::task::current_name();
-    let len = {
-        let mut n = 0usize;
-        while *msg.add(n) != 0 {
-            n += 1;
-            if n > 255 {
-                break;
-            }
-        }
-        n
-    };
-    let text = core::str::from_utf8(core::slice::from_raw_parts(msg, len)).unwrap_or("?");
+fn emit_log(level: u32, name: &str, text: &str) {
     match level {
         0 => log::info!("[{}] {}", name, text),
         1 => log::warn!("[{}] {}", name, text),
         _ => log::error!("[{}] {}", name, text),
     }
+}
+
+/// `log(level, msg)` — kernel log line prefixed with the sender's name.
+///
+/// The string is copied out of the caller's address space through the
+/// page-table validator.  A string longer than the 256-byte kernel buffer
+/// is truncated (matching the old scan limit); a bad pointer returns
+/// `EFAULT` and logs a kernel-side warning instead of faulting.
+unsafe fn sys_log(level: u32, msg: u64) -> i32 {
+    let name = crate::sched::task::current_name();
+    let mut buf = [0u8; 256];
+    match user::copy_cstr_from_user(current_ttbr0(), msg, &mut buf) {
+        Ok(n) => {
+            emit_log(level, name, core::str::from_utf8(&buf[..n]).unwrap_or("?"));
+            0
+        }
+        Err(user::ETOOLONG) => {
+            emit_log(level, name, core::str::from_utf8(&buf).unwrap_or("?"));
+            0
+        }
+        Err(_) => {
+            log::warn!("log: task '{}' passed invalid buffer {:#x}", name, msg);
+            user::EFAULT
+        }
+    }
+}
+
+// ── Secure-service syscalls (Phase 17) ────────────────────────────────────────
+
+/// Limits match the EL3 monitor's secure-store / keybox slots.
+const SEC_STORE_MAX: usize = 232;
+const SEC_SEAL_MAX: usize = 256;
+
+/// Copy the 8-byte secure-store name out of EL0 memory.
+unsafe fn read_user_name(ptr: u64) -> Result<[u8; 8], i32> {
+    if ptr == 0 {
+        return Err(user::EFAULT);
+    }
+    let mut name = [0u8; 8];
+    user::copy_from_user(current_ttbr0(), name.as_mut_ptr(), ptr, 8).map_err(|_| user::EFAULT)?;
+    Ok(name)
+}
+
+/// `sec_storage_put(name, data, len)`: stage the plaintext in kernel
+/// memory, then hand that buffer to EL3.  User pointers never reach the
+/// monitor (which treats addresses as physical).
+unsafe fn sys_sec_storage_put(name_ptr: u64, data_ptr: u64, len: u64) -> u64 {
+    if len as usize > SEC_STORE_MAX {
+        return !0;
+    }
+    let name = match read_user_name(name_ptr) {
+        Ok(n) => n,
+        Err(e) => return e as i64 as u64,
+    };
+    let mut data = [0u8; SEC_STORE_MAX];
+    if user::copy_from_user(current_ttbr0(), data.as_mut_ptr(), data_ptr, len as usize).is_err() {
+        return user::EFAULT as i64 as u64;
+    }
+    crate::arch::aarch64::monitor::secure_storage_put(&name, &data[..len as usize]) as u64
+}
+
+/// `sec_storage_get(name, out, cap)`: read into a kernel buffer, then copy
+/// the returned length to the validated user range.
+unsafe fn sys_sec_storage_get(name_ptr: u64, out_ptr: u64, cap: u64) -> u64 {
+    let name = match read_user_name(name_ptr) {
+        Ok(n) => n,
+        Err(e) => return e as i64 as u64,
+    };
+    let cap = cap.min(SEC_STORE_MAX as u64) as usize;
+    if user::validate(current_ttbr0(), out_ptr, cap, true).is_err() {
+        return user::EFAULT as i64 as u64;
+    }
+    let mut out = [0u8; SEC_STORE_MAX];
+    let rc = crate::arch::aarch64::monitor::secure_storage_get(&name, &mut out[..cap]);
+    if rc >= 0 {
+        let n = rc as usize;
+        if n > cap {
+            return !0; // defensive: the monitor must never exceed the cap
+        }
+        if user::copy_to_user(current_ttbr0(), out_ptr, out.as_ptr(), n).is_err() {
+            return user::EFAULT as i64 as u64;
+        }
+    }
+    rc as u64
+}
+
+/// `keybox_seal` / `keybox_unseal`: cipher a validated user buffer in a
+/// kernel staging buffer, then publish the result only on success.
+unsafe fn sys_keybox_cipher(id: u64, buf_ptr: u64, len: u64, seal: bool) -> u64 {
+    if len as usize > SEC_SEAL_MAX {
+        return !0;
+    }
+    let ttbr0 = current_ttbr0();
+    let len = len as usize;
+    if user::validate(ttbr0, buf_ptr, len, true).is_err() {
+        return user::EFAULT as i64 as u64;
+    }
+    let mut buf = [0u8; SEC_SEAL_MAX];
+    if user::copy_from_user(ttbr0, buf.as_mut_ptr(), buf_ptr, len).is_err() {
+        return user::EFAULT as i64 as u64;
+    }
+    let rc = if seal {
+        crate::arch::aarch64::monitor::keybox_seal(id, &mut buf[..len])
+    } else {
+        crate::arch::aarch64::monitor::keybox_unseal(id, &mut buf[..len])
+    };
+    if rc == 0 && user::copy_to_user(ttbr0, buf_ptr, buf.as_ptr(), len).is_err() {
+        return user::EFAULT as i64 as u64;
+    }
+    rc as u64
 }
 
 // ── SVC dispatcher ────────────────────────────────────────────────────────────
@@ -871,7 +1045,6 @@ unsafe fn sys_log(level: u32, msg: *const u8) {
 /// lock themselves) are dispatched before the lock is taken.
 #[no_mangle]
 pub unsafe extern "C" fn tanix_syscall(nr: u64, a0: u64, a1: u64, a2: u64) -> u64 {
-    let _ = a2; // reserved (Phase 6 ABI: x3 defined, unused so far)
     match nr {
         // Unmasked wait loop — never under the scheduler lock.
         SYS_WAIT_IRQ => return sys_wait_irq(a0 as u32) as u64,
@@ -887,10 +1060,10 @@ pub unsafe extern "C" fn tanix_syscall(nr: u64, a0: u64, a1: u64, a2: u64) -> u6
     lock.lock();
     let mut switched = false;
     let result = match nr {
-        SYS_SEND => sys_send(a0 as u32, a1 as *const Message, &mut switched) as u64,
-        SYS_RECEIVE => sys_receive(a0 as i32, a1 as *mut Message, &mut switched) as u64,
-        SYS_SPAWN => sys_spawn(a0 as *const u8) as u64,
-        SYS_WHO => sys_who(a0 as *const u8) as u64,
+        SYS_SEND => sys_send(a0 as u32, a1, &mut switched) as u64,
+        SYS_RECEIVE => sys_receive(a0 as i32, a1, &mut switched) as u64,
+        SYS_SPAWN => sys_spawn(a0) as u64,
+        SYS_WHO => sys_who(a0) as u64,
         SYS_EXIT_TASK => sys_exit_task(a0 as u32) as u64,
         SYS_EXIT => {
             lock.unlock();
@@ -901,7 +1074,7 @@ pub unsafe extern "C" fn tanix_syscall(nr: u64, a0: u64, a1: u64, a2: u64) -> u6
         SYS_SHARE_FRAMES => sys_share_frames(a0, a1 as u32, a2 as u32) as u64,
         SYS_UNSHARE_FRAMES => sys_unshare_frames(a0, a1 as u32, a2 as u32) as u64,
         SYS_SLEEP => sys_sleep(a0 as u32, &mut switched) as u64,
-        SYS_EXEC => sys_exec(a0 as *const u8) as u64,
+        SYS_EXEC => sys_exec(a0) as u64,
         SYS_MAP_DEVICE => sys_map_device(a0, a1) as u64,
         SYS_MAP_DEMAND => sys_map_demand(a0, a1) as u64,
         SYS_MAP_COW => sys_map_cow(a0, a1 as u32, a2 as u32) as u64,
@@ -911,44 +1084,13 @@ pub unsafe extern "C" fn tanix_syscall(nr: u64, a0: u64, a1: u64, a2: u64) -> u6
         // Phase 17 secure services — forwarded to the EL3 monitor.  On
         // `virt` there is no EL3 monitor; QEMU traps the SMC and returns
         // PSCI_NOT_SUPPORTED (the wrappers translate it to an error).
-        SYS_SEC_STORAGE_PUT => {
-            if a0 == 0 || a1 == 0 {
-                !0 as u64
-            } else {
-                let name = *(a0 as *const [u8; 8]);
-                crate::arch::aarch64::monitor::secure_storage_put(&name, core::slice::from_raw_parts(a1 as *const u8, a2 as usize)) as u64
-            }
-        }
-        SYS_SEC_STORAGE_GET => {
-            if a0 == 0 || a1 == 0 {
-                !0 as u64
-            } else {
-                let name = *(a0 as *const [u8; 8]);
-                crate::arch::aarch64::monitor::secure_storage_get(&name, core::slice::from_raw_parts_mut(a1 as *mut u8, a2 as usize)) as u64
-            }
-        }
-        SYS_KEYBOX_GEN => {
-            crate::arch::aarch64::monitor::keybox_gen(a0) as u64
-        }
-        SYS_KEYBOX_SEAL => {
-            if a1 == 0 {
-                !0 as u64
-            } else {
-                crate::arch::aarch64::monitor::keybox_seal(a0, core::slice::from_raw_parts_mut(a1 as *mut u8, a2 as usize)) as u64
-            }
-        }
-        SYS_KEYBOX_UNSEAL => {
-            if a1 == 0 {
-                !0 as u64
-            } else {
-                crate::arch::aarch64::monitor::keybox_unseal(a0, core::slice::from_raw_parts_mut(a1 as *mut u8, a2 as usize)) as u64
-            }
-        }
-        SYS_ATTEST => sys_attest(a0 as *mut [u64; 2], a1) as u64,
-        SYS_LOG => {
-            sys_log(a0 as u32, a1 as *const u8);
-            0
-        }
+        SYS_SEC_STORAGE_PUT => sys_sec_storage_put(a0, a1, a2),
+        SYS_SEC_STORAGE_GET => sys_sec_storage_get(a0, a1, a2),
+        SYS_KEYBOX_GEN => crate::arch::aarch64::monitor::keybox_gen(a0) as u64,
+        SYS_KEYBOX_SEAL => sys_keybox_cipher(a0, a1, a2, true),
+        SYS_KEYBOX_UNSEAL => sys_keybox_cipher(a0, a1, a2, false),
+        SYS_ATTEST => sys_attest(a0, a1) as u64,
+        SYS_LOG => sys_log(a0 as u32, a1) as u64,
         other => {
             log::error!(
                 "syscall: task '{}' invoked unknown syscall {}",

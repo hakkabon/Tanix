@@ -6,8 +6,10 @@
 //! The kernel returns the result in x0.
 //!
 //! Strings passed to the kernel are copied into a NUL-terminated stack
-//! buffer first — the kernel scans up to the NUL byte, so this keeps the
-//! boundary safe even for `&str` inputs.
+//! buffer first.  The kernel validates every user pointer range against the
+//! caller's page tables and copies through translated pages; an unmapped,
+//! read-only-for-write, device, or over-long buffer fails with `-EFAULT`
+//! (or `-E2BIG`) instead of being dereferenced.
 
 use core::sync::atomic::{AtomicU32, Ordering};
 use crate::abi::{BootInfo, Message};
@@ -45,8 +47,9 @@ pub const SYS_MAP_CAP: u64 = 26; // Phase 19: map a capability-gated MMIO window
 /// Invoke syscall `nr` with arguments `a0..a2`; returns the kernel's x0.
 ///
 /// # Safety
-/// `a0..a2` must match the syscall's ABI (pointer arguments must be valid
-/// in this task's address space for the duration of the call).
+/// `a0..a2` must match the syscall's ABI.  Pointer arguments are validated
+/// by the kernel (invalid ranges return `-EFAULT`); the values must still
+/// describe the intended objects for the duration of the call.
 #[inline]
 unsafe fn raw_syscall(nr: u64, a0: u64, a1: u64, a2: u64) -> u64 {
     let r: u64;
