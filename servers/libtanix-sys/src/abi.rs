@@ -17,7 +17,11 @@ pub struct Message {
 
 impl Message {
     pub const fn new(mtype: u32) -> Self {
-        Self { src: 0, mtype, data: [0u32; 8] }
+        Self {
+            src: 0,
+            mtype,
+            data: [0u32; 8],
+        }
     }
 }
 
@@ -130,8 +134,8 @@ pub const M_FS_LIST: u32 = 0x080A; // data[0]=entry offset
 pub const M_FS_LIST_REPLY: u32 = 0x080B; // data[0]=1|0 (end), data[1,2]=name (8 chars), data[3]=is_dir, data[4]=size
 pub const M_FS_FD_INVALID: u32 = 0xFFFF_FFFF;
 
-/// CAN server (`can`) — Phase 26.  Bridges the UART link to the Arduino
-/// Venturo Q STM32 co-processor (SLCAN-binary wire format, see
+/// CAN server (`can`) — bridges the UART link to the Arduino VENTUNO Q
+/// STM32 co-processor (SLCAN-binary wire format, see
 /// `docs/CAN_PROTOCOL.md`) and exposes a subscription-based IPC interface
 /// to Tanix servers and apps.
 ///
@@ -139,10 +143,11 @@ pub const M_FS_FD_INVALID: u32 = 0xFFFF_FFFF;
 ///   M_CAN_CLOSE(chan)           → ok
 ///   M_CAN_SEND(chan, id, …)     → ok, seq, reason
 ///   M_CAN_SUBSCRIBE(chan, f, m) → ok, sub_id
-///   M_CAN_UNSUBSCRIBE(chan, …) → ok
+///   M_CAN_UNSUBSCRIBE(chan, …)  → ok
 ///   M_CAN_RECV (poll/push)      → chan, id, dlc, payload
 ///   M_CAN_GET_STATUS(chan)      → bus state + counters
-///   M_CAN_CONFIG(chan, …)       → M_CAN_STATUS (privileged, once)
+///   M_CAN_CONFIG(chan, …)       → M_CAN_STATUS (requires TX_ENABLE)
+///   M_CAN_RESET(chan)           → ok (requires TX_ENABLE)
 pub const M_CAN_OPEN: u32 = 0x0900;
 pub const M_CAN_OPEN_REPLY: u32 = 0x0901;
 pub const M_CAN_CLOSE: u32 = 0x0902;
@@ -157,6 +162,7 @@ pub const M_CAN_CONFIG: u32 = 0x090A;
 pub const M_CAN_ERROR: u32 = 0x090B;
 pub const M_CAN_SEND_CONT: u32 = 0x090C;
 pub const M_CAN_RECV_CONT: u32 = 0x090D;
+pub const M_CAN_RESET: u32 = 0x090E;
 
 /// CAN channel-open flags (M_CAN_OPEN data[0]).
 pub const CAN_OPEN_TX_ENABLE: u32 = 1 << 0;
@@ -178,6 +184,17 @@ pub const CAN_BUS_ERROR_ACTIVE: u32 = 0;
 pub const CAN_BUS_ERROR_PASSIVE: u32 = 1;
 pub const CAN_BUS_OFF: u32 = 2;
 pub const CAN_BUS_STOPPED: u32 = 3;
+
+/// M_CAN_DONE failure reasons (data[2] for SEND, SEND_CONT, SUBSCRIBE,
+/// RESET, and GET_STATUS).
+pub const CAN_REASON_INVALID_CHAN: u32 = 0;
+pub const CAN_REASON_BUS_OFF: u32 = 1;
+pub const CAN_REASON_TX_FULL: u32 = 2;
+pub const CAN_REASON_NOT_CONFIGURED: u32 = 3;
+pub const CAN_REASON_NO_TX_PERMISSION: u32 = 4;
+pub const CAN_REASON_BAD_LENGTH: u32 = 5;
+pub const CAN_REASON_BUSY: u32 = 6;
+pub const CAN_REASON_BAD_CONT: u32 = 7;
 
 /// Maximum string payload carried inside a message (28 chars + NUL).
 pub const MAX_INLINE_STR: usize = 28;

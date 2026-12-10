@@ -84,23 +84,47 @@ pub struct MmioCap {
 /// Per-server capability grants (Phase 19).  `dev` owns the console UART,
 /// `net` the PCIe config + BAR space, `display` the virtio-mmio transports.
 pub const SERVER_MMIO_CAPS: &[(&str, &[MmioCap])] = &[
-    ("dev", &[MmioCap { kind: CapKind::Uart, size: PAGE_SIZE }]),
+    (
+        "dev",
+        &[MmioCap {
+            kind: CapKind::Uart,
+            size: PAGE_SIZE,
+        }],
+    ),
     (
         "net",
         &[
-            MmioCap { kind: CapKind::Ecam, size: 16 * 1024 * 1024 },
-            MmioCap { kind: CapKind::PciMem, size: 0x3000_0000 },
+            MmioCap {
+                kind: CapKind::Ecam,
+                size: 16 * 1024 * 1024,
+            },
+            MmioCap {
+                kind: CapKind::PciMem,
+                size: 0x3000_0000,
+            },
         ],
     ),
     // Phase 20: `fs` owns the virtio-blk PCI device (same windows as `net`).
     (
         "fs",
         &[
-            MmioCap { kind: CapKind::Ecam, size: 16 * 1024 * 1024 },
-            MmioCap { kind: CapKind::PciMem, size: 0x3000_0000 },
+            MmioCap {
+                kind: CapKind::Ecam,
+                size: 16 * 1024 * 1024,
+            },
+            MmioCap {
+                kind: CapKind::PciMem,
+                size: 0x3000_0000,
+            },
         ],
     ),
-    ("display", &[MmioCap { kind: CapKind::VirtioMmio, size: DISPLAY_MMIO_SIZE }]),
+    (
+        "display",
+        &[MmioCap {
+            kind: CapKind::VirtioMmio,
+            size: DISPLAY_MMIO_SIZE,
+        }],
+    ),
 ];
 
 /// Resolve a capability window to machine-specific `(base, size)`.
@@ -140,7 +164,9 @@ pub fn cap_window_for(name: &str, idx: usize) -> Option<(usize, usize)> {
 /// Does the caller's capability set permit mapping `[base, base + size)`?
 pub fn cap_permits(name: &str, base: usize, size: usize) -> bool {
     (0..16).any(|i| match cap_window_for(name, i) {
-        Some((cap_base, cap_size)) => base >= cap_base && size <= cap_size && base - cap_base + size <= cap_size,
+        Some((cap_base, cap_size)) => {
+            base >= cap_base && size <= cap_size && base - cap_base + size <= cap_size
+        }
         None => false,
     })
 }
@@ -168,6 +194,7 @@ static SERVER_BINS: &[(&str, &[u8])] = &[
     ("sec", include_bytes!(env!("TANIX_SEC_BIN_PATH"))),
     ("fs", include_bytes!(env!("TANIX_FS_BIN_PATH"))),
     ("can", include_bytes!(env!("TANIX_CAN_BIN_PATH"))),
+    ("can-demo", include_bytes!(env!("TANIX_CAN_DEMO_BIN_PATH"))),
 ];
 
 #[cfg(not(feature = "embed-servers"))]
@@ -177,36 +204,36 @@ static SERVER_BINS: &[(&str, &[u8])] = &[];
 /// each crate's `servers/*/build.rs`.
 ///
 /// The bases must stay clear of everything the frame allocator hands out:
-/// the kernel image (which embeds the server binaries; in a debug build the
-/// ~0.9 MB-per-binary set pushes the image end to ~0x409B_0000) and the
-/// Phase-3 guest RAM / shmem and the display framebuffer (4 MiB) allocated
-/// just after it.  The 0x4100_0000 block (13 × 128 KiB slots = 1.625 MiB)
-/// leaves ~6 MiB of headroom above the Phase-3 + framebuffer allocations in
-/// a full debug build.
+/// the kernel image (which embeds the server binaries — a full debug build
+/// pushes its end to ~0x4131_0000) and the Phase-3 guest RAM / shmem and the
+/// display framebuffer (4 MiB) allocated just after it.  The 0x4200_0000
+/// block (20 × 128 KiB slots = 2.5 MiB) leaves >13 MiB of headroom above the
+/// current kernel image in a full debug build.
 ///
 /// `reserve_regions()` runs *before* any dynamic allocation (kmain, right
 /// after the frame allocator starts), so neither the guest nor any server
 /// can receive frames that overlap a live server image.
 pub const SERVER_BASES: &[(&str, usize)] = &[
-    ("init",    0x4100_0000),
-    ("pm",      0x4102_0000),
-    ("mem",     0x4104_0000),
-    ("dev",     0x4106_0000),
-    ("worker",  0x4108_0000),
-    ("display", 0x410A_0000),
-    ("ui-demo", 0x410C_0000),
-    ("hog",     0x410E_0000),
-    ("wm",      0x4110_0000),
-    ("counter", 0x4112_0000),
-    ("clock",   0x4114_0000),
-    ("ramfs",   0x4116_0000),
-    ("shell",   0x4118_0000),
-    ("net",     0x411A_0000),
-    ("ping",    0x411C_0000),
-    ("pong",    0x411E_0000),
-    ("sec",     0x4120_0000),
-    ("fs",      0x4122_0000),
-    ("can",     0x4124_0000),
+    ("init", 0x4200_0000),
+    ("pm", 0x4202_0000),
+    ("mem", 0x4204_0000),
+    ("dev", 0x4206_0000),
+    ("worker", 0x4208_0000),
+    ("display", 0x420A_0000),
+    ("ui-demo", 0x420C_0000),
+    ("hog", 0x420E_0000),
+    ("wm", 0x4210_0000),
+    ("counter", 0x4212_0000),
+    ("clock", 0x4214_0000),
+    ("ramfs", 0x4216_0000),
+    ("shell", 0x4218_0000),
+    ("net", 0x421A_0000),
+    ("ping", 0x421C_0000),
+    ("pong", 0x421E_0000),
+    ("sec", 0x4220_0000),
+    ("fs", 0x4222_0000),
+    ("can", 0x4224_0000),
+    ("can-demo", 0x4226_0000),
 ];
 
 /// Phase 16: the fixed link bases above are chosen for the `virt` machine's
@@ -252,25 +279,26 @@ pub fn server_link_base(name: &str) -> usize {
 /// the CPU at the lowest priority and is only scheduled when everything
 /// else is idle.
 pub const SERVER_PRIOS: &[(&str, u8)] = &[
-    ("init",    128),
-    ("pm",      128),
-    ("mem",     128),
-    ("dev",     128),
-    ("worker",  128),
-    ("display",  32),
-    ("wm",       48),
-    ("ramfs",    64),
-    ("ui-demo",  96),
-    ("counter",  96),
-    ("clock",    96),
-    ("shell",    96),
-    ("net",      96),
-    ("ping",     96),
-    ("pong",     96),
-    ("sec",      96),
-    ("fs",       96),
-    ("can",      96),
-    ("hog",     192),
+    ("init", 128),
+    ("pm", 128),
+    ("mem", 128),
+    ("dev", 128),
+    ("worker", 128),
+    ("display", 32),
+    ("wm", 48),
+    ("ramfs", 64),
+    ("ui-demo", 96),
+    ("counter", 96),
+    ("clock", 96),
+    ("shell", 96),
+    ("net", 96),
+    ("ping", 96),
+    ("pong", 96),
+    ("sec", 96),
+    ("fs", 96),
+    ("can", 96),
+    ("can-demo", 96),
+    ("hog", 192),
 ];
 
 // ── Spawn ─────────────────────────────────────────────────────────────────────
@@ -330,7 +358,9 @@ pub fn spawn_by_name_locked(name: &str) -> Result<TaskId, i32> {
     assert!(
         user_area_end <= base + ram_size,
         "server '{}': image too large for its region ({:#x} .. {:#x})",
-        name, base, base + ram_size
+        name,
+        base,
+        base + ram_size
     );
     let stack_window_base = boot_page + PAGE_SIZE;
     unsafe {
@@ -359,7 +389,10 @@ pub fn spawn_by_name_locked(name: &str) -> Result<TaskId, i32> {
 
     let kernel_stack_top = base + ram_size;
     let sp_el0 = boot_page + PAGE_SIZE + USER_STACK_SIZE;
-    let boot = BootInfo { task_id: 0, machine: crate::arch::aarch64::machine::machine().id };
+    let boot = BootInfo {
+        task_id: 0,
+        machine: crate::arch::aarch64::machine::machine().id,
+    };
     let id = unsafe {
         spawn_server_user_locked(
             name,

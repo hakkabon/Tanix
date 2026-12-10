@@ -25,8 +25,9 @@ __vectors:
 
 // ── Macro: full save + call exception_handler(kind, esr, elr, far) → panic ──
 
-.macro EXCEPTION_ENTRY kind
-    // Save the full 272-byte register file (same layout as IRQ_ENTRY) so
+.macro EXCEPTION_BODY label, kind
+\label:
+    // Save the full 272-byte register file (same layout as IRQ_BODY) so
     // `exception_handler` can dump the *faulting* register state — for
     // Phase-21 co-tenant guests this is the guest's own file (a guest
     // fault at EL1h lands in THIS vector, not in sync_handler's).
@@ -85,7 +86,8 @@ __vectors:
 // context: `restore_preempted_guest` reloads everything from this frame
 // and `eret`s back into the interrupted guest.
 
-.macro IRQ_ENTRY lower
+.macro IRQ_BODY label, lower
+\label:
     // Save the full register set: caller-saved (x0-x18, x30), ELR/SPSR,
     // and — Phase 21 — callee-saved (x19-x29) so a tick inside a guest
     // vCPU can capture the whole preemption point.
@@ -152,39 +154,54 @@ __vectors:
     b   lower_sync_full
 .endm
 
+// ── 128-byte slot stubs ──────────────────────────────────────────────────────
+//
+// Every slot MUST be a single branch instruction (plus padding).  The full
+// save/restore bodies are far larger than 128 bytes; inlining them used to
+// overflow the slots and shift the following entries, so an EL0 `svc` (slot
+// 8) landed inside slot 7's panic body.
+
+.macro EXCEPTION_ENTRY label
+    b   \label
+.endm
+
+.macro IRQ_ENTRY label
+    b   \label
+.endm
+
 // ── Vector table entries ──────────────────────────────────────────────────────
 
 // 0: Current EL / SP0 — Synchronous
 .balign 128
-    EXCEPTION_ENTRY 0
+    EXCEPTION_ENTRY exc_body_0
 
 // 1: Current EL / SP0 — IRQ
 .balign 128
-    EXCEPTION_ENTRY 1
+    EXCEPTION_ENTRY exc_body_1
 
 // 2: Current EL / SP0 — FIQ
 .balign 128
-    EXCEPTION_ENTRY 2
+    EXCEPTION_ENTRY exc_body_2
 
 // 3: Current EL / SP0 — SError
 .balign 128
-    EXCEPTION_ENTRY 3
+    EXCEPTION_ENTRY exc_body_3
 
 // 4: Current EL / SPx — Synchronous
 .balign 128
-    EXCEPTION_ENTRY 4
+    EXCEPTION_ENTRY exc_body_4
 
 // 5: Current EL / SPx — IRQ  ← IRQ landed inside the kernel (wait loop)
 .balign 128
-    IRQ_ENTRY 0
+    IRQ_ENTRY irq_body_0
 
 // 6: Current EL / SPx — FIQ
 .balign 128
-    EXCEPTION_ENTRY 6
+    EXCEPTION_ENTRY exc_body_6
 
 // 7: Current EL / SPx — SError
 .balign 128
-    EXCEPTION_ENTRY 7
+    EXCEPTION_ENTRY exc_body_7
 
 // 8: Lower EL (AArch64) — Synchronous  ← SVC64 fast path + HVC/abort dispatch
 .balign 128
@@ -192,31 +209,52 @@ __vectors:
 
 // 9: Lower EL (AArch64) — IRQ  ← EL0 task interrupted; preemption point
 .balign 128
-    IRQ_ENTRY 1
+    IRQ_ENTRY irq_body_1
 
 // 10: Lower EL (AArch64) — FIQ
 .balign 128
-    EXCEPTION_ENTRY 10
+    EXCEPTION_ENTRY exc_body_10
 
 // 11: Lower EL (AArch64) — SError
 .balign 128
-    EXCEPTION_ENTRY 11
+    EXCEPTION_ENTRY exc_body_11
 
 // 12: Lower EL (AArch32) — Synchronous
 .balign 128
-    EXCEPTION_ENTRY 12
+    EXCEPTION_ENTRY exc_body_12
 
 // 13: Lower EL (AArch32) — IRQ
 .balign 128
-    EXCEPTION_ENTRY 13
+    EXCEPTION_ENTRY exc_body_13
 
 // 14: Lower EL (AArch32) — FIQ
 .balign 128
-    EXCEPTION_ENTRY 14
+    EXCEPTION_ENTRY exc_body_14
 
 // 15: Lower EL (AArch32) — SError
 .balign 128
-    EXCEPTION_ENTRY 15
+    EXCEPTION_ENTRY exc_body_15
+
+// ── Out-of-line bodies for the generic slots ─────────────────────────────────
+//
+// The vector table itself is exactly 16 × 128 bytes.  Everything below is
+// reached only by the branch stubs above.
+
+EXCEPTION_BODY exc_body_0, 0
+EXCEPTION_BODY exc_body_1, 1
+EXCEPTION_BODY exc_body_2, 2
+EXCEPTION_BODY exc_body_3, 3
+EXCEPTION_BODY exc_body_4, 4
+IRQ_BODY       irq_body_0, 0
+EXCEPTION_BODY exc_body_6, 6
+EXCEPTION_BODY exc_body_7, 7
+EXCEPTION_BODY exc_body_10, 10
+EXCEPTION_BODY exc_body_11, 11
+EXCEPTION_BODY exc_body_12, 12
+EXCEPTION_BODY exc_body_13, 13
+EXCEPTION_BODY exc_body_14, 14
+EXCEPTION_BODY exc_body_15, 15
+IRQ_BODY       irq_body_1, 1
 
 // ── Out-of-line: slot 8 stub target (lower-EL synchronous dispatch) ──────────
 //    Kept OUTSIDE the vector table: the full body with its SVC64 fast path

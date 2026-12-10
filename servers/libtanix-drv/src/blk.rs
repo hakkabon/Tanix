@@ -117,7 +117,13 @@ impl VirtioBlk {
         b.push_str(" MiB");
         sys::log(0, b.as_str());
 
-        Some(VirtioBlk { dev, q, header_base, data_base, capacity_sectors })
+        Some(VirtioBlk {
+            dev,
+            q,
+            header_base,
+            data_base,
+            capacity_sectors,
+        })
     }
 
     /// Issue `read` / `write` of `n` sectors (1..=8) at `sector` and wait
@@ -129,7 +135,11 @@ impl VirtioBlk {
         // Zero the header, then fill the request.
         let header = self.header_base as *mut BlkReq;
         unsafe {
-            ptr::write_bytes(header as *mut u8, 0, core::mem::size_of::<BlkReq>() as usize);
+            ptr::write_bytes(
+                header as *mut u8,
+                0,
+                core::mem::size_of::<BlkReq>() as usize,
+            );
             (*header).typ = if write { REQ_TYPE_OUT } else { REQ_TYPE_IN };
             (*header).sector = sector;
         }
@@ -150,10 +160,15 @@ impl VirtioBlk {
             SLOT_DATA,
             self.data_base,
             len as u32, // bytes the device transfers
-            if write { DESC_NEXT } else { DESC_NEXT | DESC_WRITE },
+            if write {
+                DESC_NEXT
+            } else {
+                DESC_NEXT | DESC_WRITE
+            },
             SLOT_STATUS,
         );
-        self.q.write_desc(SLOT_STATUS, self.header_base + 512, 1, DESC_WRITE, 0);
+        self.q
+            .write_desc(SLOT_STATUS, self.header_base + 512, 1, DESC_WRITE, 0);
         self.q.publish(SLOT_HEADER);
 
         // Phase 16: clean the descriptors + buffers before the device reads
@@ -189,15 +204,13 @@ impl VirtioBlk {
                 let mut rounds = 0u32;
                 loop {
                     sys::cache_sync();
-                    match self.q.pop_used() {
-                        Some((id, _)) => {
-                            if id != SLOT_HEADER { return false; }
-                            let st = unsafe {
-                                ptr::read_volatile((self.header_base + 512) as *const u8)
-                            };
-                            return st == S_OK;
+                    if let Some((id, _)) = self.q.pop_used() {
+                        if id != SLOT_HEADER {
+                            return false;
                         }
-                        None => {}
+                        let st =
+                            unsafe { ptr::read_volatile((self.header_base + 512) as *const u8) };
+                        return st == S_OK;
                     }
                     rounds += 1;
                     if rounds >= WAIT_ROUNDS {
@@ -221,7 +234,11 @@ impl VirtioBlk {
             return false;
         }
         unsafe {
-            ptr::copy_nonoverlapping(self.data_base as *const u8, buf.as_mut_ptr(), n as usize * SECTOR_SIZE);
+            ptr::copy_nonoverlapping(
+                self.data_base as *const u8,
+                buf.as_mut_ptr(),
+                n as usize * SECTOR_SIZE,
+            );
         }
         true
     }
@@ -232,7 +249,11 @@ impl VirtioBlk {
             return false;
         }
         unsafe {
-            ptr::copy_nonoverlapping(buf.as_ptr(), self.data_base as *mut u8, n as usize * SECTOR_SIZE);
+            ptr::copy_nonoverlapping(
+                buf.as_ptr(),
+                self.data_base as *mut u8,
+                n as usize * SECTOR_SIZE,
+            );
         }
         self.rw(true, sector, n, n as usize * SECTOR_SIZE)
     }

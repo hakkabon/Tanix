@@ -26,29 +26,21 @@ static ZEPHYR_STUB_BIN: &[u8] = include_bytes!(env!("TANIX_STUB_BIN_PATH"));
 /// Fallback: an infinite yield loop — boots, hands control back to the
 /// kernel immediately, but never answers VirtIO messages.
 ///
-/// The stub is re-entered at its top after *every* yield (the kernel
-/// resumes it at its entry point), while `vm_yield_entry`'s prologue grows
-/// the guest stack by one frame per call — so the stub first resets SP to
-/// the top of the guest RAM (0x4019_7000 = ram_base + ram_size).  It then
-/// reloads the boot args: `vm::Manager` re-establishes x5 = yield function
-/// and x6 = guest-context pointer on every resume, because the kernel's own
-/// execution clobbers caller-saved registers between yields.
+/// The kernel primes SP to the top of the allocated guest RAM and restores
+/// the boot arguments (x5 = yield function, x6 = guest-context pointer) on
+/// every entry, because its own execution clobbers caller-saved registers
+/// between yields.  The stub therefore only has to pass x6 as the argument
+/// and branch to the kernel's `vm_yield_entry`.
 ///
-///   movz x7, #0x1970, lsl #16   ; x7 = 0x40197000 (guest stack top)
-///   movk x7, #0x40,   lsl #32
-///   mov  sp, x7
-///   mov  x0, x6                  ; guest-context pointer (set by Manager)
-///   br   x5                      ; jump to the kernel's vm_yield_entry
+///   mov  x0, x6   ; guest-context pointer (set by Manager)
+///   br   x5       ; jump to the kernel's vm_yield_entry
 ///
 /// The kernel's demo loop then completes with "no Echo" warnings instead of
 /// hanging.
 #[cfg(not(feature = "embed-zephyr-stub"))]
 static ZEPHYR_STUB_BIN: &[u8] = &[
-    0x07, 0x2e, 0xa3, 0xd2, // movz x7, #0x1970, lsl #16
-    0x07, 0x08, 0xc0, 0xf2, // movk x7, #0x40,   lsl #32
-    0xff, 0x00, 0x00, 0x91, // mov  sp, x7
-    0xe0, 0x03, 0x06, 0xaa, // mov  x0, x6
-    0xa0, 0x00, 0x1f, 0xd6, // br   x5
+    0xe0, 0x03, 0x06, 0xaa, // mov x0, x6
+    0xa0, 0x00, 0x1f, 0xd6, // br  x5
 ];
 
 // ── Phase 21: co-tenant RTOS guest binary ─────────────────────────────────────
@@ -665,25 +657,6 @@ fn kmain(dtb: usize) -> ! {
         guest_handle, shmem_phys
     );
 
-    // TEMP DIAG: dump the walk descriptors for the fault region
-    // (0x1000008de60 / vectors) versus the guest RAM, as EL1 sees them.
-    unsafe {
-        let ttbr0 = crate::mem::page_table::kernel_l0_phys() as *const u64;
-        for va in [0x1000008de60usize, 0x1000008e200, 0x100012ad000, 0x100012a9000] {
-            let l0e = core::ptr::read_volatile(ttbr0.add((va >> 39) & 0x1FF));
-            let l1 = (l0e & 0x0000_FFFF_FFFF_F000) as *const u64;
-            let l1e = core::ptr::read_volatile(l1.add((va >> 30) & 0x1FF));
-            let l2 = (l1e & 0x0000_FFFF_FFFF_F000) as *const u64;
-            let l2e = core::ptr::read_volatile(l2.add((va >> 21) & 0x1FF));
-            let l3 = (l2e & 0x0000_FFFF_FFFF_F000) as *const u64;
-            let l3e = core::ptr::read_volatile(l3.add((va >> 12) & 0x1FF));
-            log::info!(
-                "diag: VA={:#x} L0={:#x} L1={:#x} L2={:#x} L3={:#x}",
-                va, l0e, l1e, l2e, l3e
-            );
-        }
-    }
-
     // 5. Enter the guest.  This switches the CPU into the guest; it returns
     //    when the guest yields control back (right after its boot banner).
     unsafe {
@@ -1179,10 +1152,12 @@ fn kmain(dtb: usize) -> ! {
         let fs = server::spawn_by_name("fs");
         log::info!("phase 20: filesystem server spawned (fs={:?})", fs);
 
-        // Phase 26: the CAN server (SLCAN-binary loopback until the
-        // Arduino Venturo Q link lands — see docs/CAN_PROTOCOL.md).
+        // CAN server (SLCAN-binary loopback until the Arduino VENTUNO Q
+        // link lands — see docs/CAN_PROTOCOL.md) plus a client that drives
+        // the public M_CAN_* protocol end to end.
         let can = server::spawn_by_name("can");
-        log::info!("phase 26: CAN server spawned (can={:?})", can);
+        let can_demo = server::spawn_by_name("can-demo");
+        log::info!("can: server spawned (can={:?}, demo={:?})", can, can_demo);
 
         // Enable the EL1 physical-timer interrupt (PPI 30) and arm the
         // periodic 1 ms tick (preemption + SYS_SLEEP wake-ups).

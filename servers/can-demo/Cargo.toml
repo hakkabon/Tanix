@@ -1,0 +1,8 @@
+[package]
+name = "tanix-can-demo"
+version.workspace = true
+edition.workspace = true
+description = "Tanix CAN server end-to-end IPC demo (open/config/subscribe/send/receive/status)"
+
+[dependencies]
+tanix-libsys = { path = "../libtanix-sys" }

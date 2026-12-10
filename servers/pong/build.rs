@@ -17,5 +17,5 @@ fn main() {
         .map(|s| u64::from_str_radix(s.trim_start_matches("0x"), 16).unwrap_or(0))
         .unwrap_or(0);
     println!("cargo:rerun-if-env-changed=TANIX_LINK_SHIFT");
-    println!("cargo:rustc-link-arg=--defsym=LINK_BASE=0x{:x}", 0x411E0000u64 + shift);
+    println!("cargo:rustc-link-arg=--defsym=LINK_BASE=0x{:x}", 0x421E0000u64 + shift);
 }

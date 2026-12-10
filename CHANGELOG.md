@@ -1,34 +1,57 @@
 # Changelog
 
-Tanix doesn't tag releases yet — this changelog is organized by the
-phase roadmap in `README.md` instead, and links each phase to the
-commit(s) that landed it. It is a retrospective reconstruction from
-`git log`, written as part of Phase 22; entries before that point were
-not tracked contemporaneously, so dates/groupings are best-effort.
+Tanix doesn't tag releases yet — this changelog is organized by change
+area and links each entry to the commit(s) that landed it. It is a
+retrospective reconstruction from `git log`; older sections retain their
+original phase labels as historical milestone names. Entries before the
+changelog was introduced were not tracked contemporaneously, so
+dates/groupings are best-effort.
 
-## [Unreleased] — Phase 23: hardware spike (Dragon Q6A)
+## [Unreleased] — CAN-FD IPC and shipped-feature docs
 
-- Added `docs/PHASE23_CHECKLIST.md`: a concrete week-one plan for
-  determining whether Tanix can boot on Dragon Q6A bare-metal via UEFI,
-  as a Gunyah guest, or neither — before committing engineering time to
-  either story.
-- Desk research folded into the checklist (not yet hardware-verified):
-  Dragon Q6A's boot chain is `PBL → XBL → TZ/HYP → UEFI/EDK2`, a
-  first-hand community boot log shows stock firmware already runs Linux
-  as a Gunyah EL1 App by default (`Gunyah based bootup`), the ESP uses a
-  standard systemd-boot layout that plausibly permits adding a Tanix
-  entry without touching the vendor OS, and the console is Qualcomm's
-  own `ttyMSM0` UART rather than the `sbsa-ref` PL011.
-- Recorded three standing architecture decisions in `README.md`'s
-  known-limitations section: modern VirtIO 1.0 is now the default for
-  new device work (legacy virtio-gpu/tablet is a migration candidate,
-  not a peer style to keep indefinitely); EL2 stage-2 translation is a
-  hard prerequisite for a real `GunyahBackend`, not optional hardening;
-  and the real-hardware display stack is designed up front around the
-  target boards' actual Adreno GPU / MDSS display controller rather than
-  virtio-gpu, which doesn't exist on that silicon.
+- Completed `servers/can`: bidirectional SLCAN-binary codec, CAN-FD
+  payloads up to 64 bytes, `M_CAN_RESET`, long-frame send/receive
+  continuations, filtered poll and push receive, batched `M_CAN_RECV`,
+  bus-state/error notification, overrun accounting, and asynchronous
+  Tx-done notifications.
+- Added `servers/can-demo`, an end-to-end IPC client that opens a
+  channel, configures the bus, subscribes, transmits, receives the
+  loopback echo and Tx-done entry, reads status, and closes.
+- Rewrote `docs/CAN_PROTOCOL.md` to match the implemented codec and ABI.
+- Replaced the README phase roadmap with a shipped-feature matrix and
+  split real-hardware guidance into `docs/hardware/DRAGON_Q6A.md`,
+  `docs/hardware/RUBIK_PI_3.md`, and
+  `docs/hardware/ARDUINO_VENTUNO_Q.md`; deleted the phase-numbered
+  hardware documents.
+- Fixed the scheduler idle-slot collision exposed by the larger server
+  set: normal tasks are now allocated below `IDLE_SLOT_BASE`, leaving
+  slots 24–27 for secondary-CPU idle tasks.
+- Fixed the exception vector table so all 16 slots are 128-byte branch
+  stubs, and removed the stale hard-coded guest stack pointer from the
+  fallback Zephyr stub.
+- Moved embedded server link bases from `0x410x_0000` to `0x420x_0000`
+  to clear the expanded kernel image.
+- Fixed clippy findings in `libtanix-drv` (`blk.rs`, `pci.rs`).
 
-## [Unreleased] — Phase 22: CI harness, docs, syscall coverage
+## [Unreleased] — QCS6490 hardware groundwork
+
+- Added `docs/hardware/DRAGON_Q6A.md`: boot-chain research, UEFI image
+  creation, SD-card and systemd-boot installation, UART console,
+  recovery, failure triage, and a week-one bring-up checklist.
+- Desk research (not yet hardware-verified): Dragon Q6A's boot chain is
+  `PBL → XBL → TZ/HYP → UEFI/EDK2`; a community boot log shows stock
+  firmware running Linux as a Gunyah EL1 App by default (`Gunyah based
+  bootup`); the ESP uses a standard systemd-boot layout that should
+  permit adding a Tanix entry without touching the vendor OS; and the
+  console is Qualcomm's `ttyMSM0` UART rather than the `sbsa-ref`
+  PL011.
+- Recorded standing architecture decisions in `README.md`'s limitations
+  section: modern VirtIO 1.0 is the default for new device work; EL2
+  stage-2 translation is a prerequisite for a real `GunyahBackend`; and
+  the hardware display stack is designed around the target boards'
+  Adreno GPU / MDSS controller rather than virtio-gpu.
+
+## [Unreleased] — CI harness, docs, syscall coverage
 
 - Added `.github/workflows/ci.yml`: lint (clippy, whole workspace) +
   five QEMU boot-regression jobs (virt/phase11 server set, virt SMP
@@ -37,7 +60,7 @@ not tracked contemporaneously, so dates/groupings are best-effort.
 - Added `scripts/boot-test.sh`: a generic "boot in QEMU, assert on
   serial console markers, fail loud on timeout" primitive shared by CI
   and local use, for both `virt` and `sbsa-ref`.
-- Added `docs/SYSCALLS.md`: a syscall coverage matrix (26 of 27 syscalls
+- Added `docs/SYSCALLS.md`: a syscall coverage matrix (all 27 syscalls
   have at least one real in-tree caller) with an explicit "known gaps"
   section, plus `just syscall-coverage` to regenerate the raw data.
 - Added this changelog.

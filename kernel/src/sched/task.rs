@@ -169,7 +169,11 @@ pub struct TaskRegion {
 
 impl TaskRegion {
     pub const fn none() -> Self {
-        Self { kind: REGION_NONE, base: 0, pages: 0 }
+        Self {
+            kind: REGION_NONE,
+            base: 0,
+            pages: 0,
+        }
     }
 }
 
@@ -241,7 +245,10 @@ impl Task {
             recv_buf: core::ptr::null_mut(),
             pending_senders: [None, None],
             send_full_wait: None,
-            boot: BootInfo { task_id: 0, machine: 0 },
+            boot: BootInfo {
+                task_id: 0,
+                machine: 0,
+            },
             irq_wait: None,
             sleep_deadline: 0,
             image_base: 0,
@@ -268,7 +275,10 @@ impl Task {
             recv_buf: core::ptr::null_mut(),
             pending_senders: [None, None],
             send_full_wait: None,
-            boot: BootInfo { task_id: 0, machine: 0 },
+            boot: BootInfo {
+                task_id: 0,
+                machine: 0,
+            },
             irq_wait: None,
             sleep_deadline: 0,
             // Phase 17 attestation bounds — set by `spawn_user`; 0 = unknown
@@ -280,24 +290,28 @@ impl Task {
     }
 
     pub fn name_str(&self) -> &str {
-        let end = self.name.iter().position(|&b| b == 0).unwrap_or(TASK_NAME_LEN);
+        let end = self
+            .name
+            .iter()
+            .position(|&b| b == 0)
+            .unwrap_or(TASK_NAME_LEN);
         core::str::from_utf8(&self.name[..end]).unwrap_or("?")
     }
 }
 
 // ── Scheduler ─────────────────────────────────────────────────────────────────
 
-/// Maximum number of concurrent tasks (including idle slots).
+/// Maximum number of concurrent tasks.
 ///
-/// Phase 8: idle + init + pm + mem + dev + worker + display + ui-demo +
-/// wm + counter + clock + hog = 12 slots in use; headroom for more.
-///
-/// Phase 11 (SMP): slots `IDLE_SLOT_BASE .. IDLE_SLOT_BASE + MAX_CPUS - 2`
-/// are reserved for the secondary CPUs' idle tasks.
+/// Slots `1 .. IDLE_SLOT_BASE` hold normal tasks; slots
+/// `IDLE_SLOT_BASE .. IDLE_SLOT_BASE + MAX_CPUS - 1` are reserved for the
+/// secondary CPUs' idle tasks and must never be handed out by the spawn
+/// paths.  The split leaves 23 normal slots, comfortably above the current
+/// 16-server boot set.
 pub const MAX_TASKS: usize = 32;
 
 /// First slot reserved for per-CPU idle tasks (CPU n → `IDLE_SLOT_BASE + n - 1`).
-pub const IDLE_SLOT_BASE: usize = 16;
+pub const IDLE_SLOT_BASE: usize = 24;
 
 pub struct Scheduler {
     tasks: [Option<Task>; MAX_TASKS],
@@ -365,7 +379,12 @@ impl Scheduler {
 
     /// Spawn a new task.  Returns its `TaskId`.
     pub fn spawn(&mut self, name: &str, entry: usize, stack_top: usize) -> Option<TaskId> {
-        let slot = self.tasks.iter_mut().skip(1).find(|s| s.is_none())?;
+        let slot = self
+            .tasks
+            .iter_mut()
+            .skip(1)
+            .take(IDLE_SLOT_BASE - 1)
+            .find(|s| s.is_none())?;
         let id = TaskId(self.next_id);
         self.next_id += 1;
         *slot = Some(Task::new(id, name, entry, stack_top));
@@ -382,7 +401,12 @@ impl Scheduler {
         stack_top: usize,
         boot: BootInfo,
     ) -> Option<TaskId> {
-        let slot = self.tasks.iter_mut().skip(1).find(|s| s.is_none())?;
+        let slot = self
+            .tasks
+            .iter_mut()
+            .skip(1)
+            .take(IDLE_SLOT_BASE - 1)
+            .find(|s| s.is_none())?;
         let id = TaskId(self.next_id);
         self.next_id += 1;
         let t = slot.insert(Task::new(id, name, entry, stack_top));
@@ -392,7 +416,10 @@ impl Scheduler {
         t.ctx = Context::with_boot(entry, stack_top, boot_ptr as usize);
         log::debug!(
             "spawned task {:?} '{}' entry={:#x} boot={:#x}",
-            id, name, entry, boot_ptr as usize
+            id,
+            name,
+            entry,
+            boot_ptr as usize
         );
         Some(id)
     }
@@ -417,7 +444,7 @@ impl Scheduler {
         image_base: usize,
         image_end: usize,
     ) -> Option<TaskId> {
-        let slot_idx = (1..MAX_TASKS).find(|i| self.tasks[*i].is_none())?;
+        let slot_idx = (1..IDLE_SLOT_BASE).find(|i| self.tasks[*i].is_none())?;
         let slot = &mut self.tasks[slot_idx];
         let id = TaskId(self.next_id);
         self.next_id += 1;
@@ -436,7 +463,12 @@ impl Scheduler {
         self.woken = Some(slot_idx);
         log::debug!(
             "spawned EL0 task {:?} '{}' entry={:#x} ttbr0={:#x} sp_el0={:#x} boot={:#x}",
-            id, name, entry, ttbr0, sp_el0, boot_info
+            id,
+            name,
+            entry,
+            ttbr0,
+            sp_el0,
+            boot_info
         );
         Some(id)
     }
@@ -552,7 +584,8 @@ impl Scheduler {
                 }
             }
         }
-        best.map(|(_, idx)| idx).unwrap_or(crate::smp::idle_slot(cpu))
+        best.map(|(_, idx)| idx)
+            .unwrap_or(crate::smp::idle_slot(cpu))
     }
 
     /// Round-robin pick for CPU `cpu`: the Ready slot with the smallest
@@ -661,7 +694,15 @@ pub fn spawn_server_user(
     lock.lock();
     let r = unsafe {
         spawn_server_user_locked(
-            name, entry, ttbr0, sp_el0, kernel_stack_top, boot_info, boot, image_base, image_end,
+            name,
+            entry,
+            ttbr0,
+            sp_el0,
+            kernel_stack_top,
+            boot_info,
+            boot,
+            image_base,
+            image_end,
         )
     };
     lock.unlock();
@@ -684,7 +725,15 @@ pub(crate) unsafe fn spawn_server_user_locked(
 ) -> Option<TaskId> {
     unsafe {
         (*core::ptr::addr_of_mut!(SCHEDULER)).spawn_user(
-            name, entry, ttbr0, sp_el0, kernel_stack_top, boot_info, boot, image_base, image_end,
+            name,
+            entry,
+            ttbr0,
+            sp_el0,
+            kernel_stack_top,
+            boot_info,
+            boot,
+            image_base,
+            image_end,
         )
     }
 }
@@ -871,10 +920,7 @@ unsafe fn switch_best(strict: bool) -> bool {
         return false; // nothing else runnable — stay put (never idle-switch from a tick)
     }
     let cur_prio = sched.priority_and_name(cur).map(|(p, _)| p).unwrap_or(255);
-    let next_prio = sched
-        .priority_and_name(next)
-        .map(|(p, _)| p)
-        .unwrap_or(255);
+    let next_prio = sched.priority_and_name(next).map(|(p, _)| p).unwrap_or(255);
     if strict && next_prio >= cur_prio {
         return false;
     }
@@ -1060,7 +1106,10 @@ pub unsafe fn reschedule() -> bool {
         "sched: wake-preempt '{}'(p{}) -> '{}'(p{})",
         sched.priority_and_name(cur).map(|(_, n)| n).unwrap_or("?"),
         cur_prio,
-        sched.priority_and_name(wslot).map(|(_, n)| n).unwrap_or("?"),
+        sched
+            .priority_and_name(wslot)
+            .map(|(_, n)| n)
+            .unwrap_or("?"),
         w_prio,
     );
     let from = sched.ctx_ptr(cur);
@@ -1073,7 +1122,8 @@ pub unsafe fn reschedule() -> bool {
 }
 
 /// Name of the currently running task.
-pub fn current_name() -> &'static str {    // SAFETY: the scheduler's static task table lives for the whole program.
+pub fn current_name() -> &'static str {
+    // SAFETY: the scheduler's static task table lives for the whole program.
     unsafe {
         let sched = &*core::ptr::addr_of!(SCHEDULER);
         let name = sched.current_name();
@@ -1330,6 +1380,13 @@ pub unsafe fn poke_other_cpus() {
 /// sleepers) and the SGI 3 run-queue poke wakes us when a task becomes
 /// runnable on another core.
 pub unsafe fn secondary_enter(cpu: usize) -> ! {
+    // The scheduler lock and `context_switch` both require IRQs masked: a
+    // tick between `lock()` and the switch self-deadlocks, and a tick inside
+    // the restore window clobbers SPSR_EL1/ELR_EL1 — observed as the switch
+    // ereting into a server entry at EL1 (instruction abort at EL0 code).
+    // Mask defensively on entry; the loop below unmasks only around `wfi`.
+    core::arch::asm!("msr daifset, #2", options(nomem, nostack));
+
     let idle = crate::smp::idle_slot(cpu);
     log::info!("smp: CPU {} parked in idle slot {}", cpu, idle);
 

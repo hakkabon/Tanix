@@ -19,11 +19,14 @@ zephyr-stub:
 zephyr-stub-release:
     cargo build --package {{STUB_PKG}} --target {{TARGET}} --release
 
-# Build all Phase-4 server binaries (must be done before kernel-phase4)
+# Build every userspace server binary embedded by an `embed-servers` kernel.
+# The kernel's include_bytes! list covers all of them regardless of which
+# milestone recipe is being used, so a clean tree must build them all before
+# any `embed-servers` kernel target.  Guest images are built separately (they
+# link at base 0 and are loaded into guest RAM at runtime).
 servers:
-    cargo build --package tanix-libsys --package tanix-init \
-        --package tanix-pm --package tanix-mem --package tanix-dev \
-        --package tanix-worker --target {{TARGET}}
+    cargo build --workspace --target {{TARGET}} \
+        --exclude {{KERNEL_PKG}} --exclude {{STUB_PKG}} --exclude {{RTOS_PKG}}
 
 # Build the Phase-5 display stack (display server + Iced-style UI lib + demo)
 servers-ui: servers
@@ -188,7 +191,7 @@ check:
 clean:
     cargo clean
 
-# Regenerate the syscall-coverage caller list (Phase 22, docs/SYSCALLS.md)
+# Regenerate the syscall-coverage caller list for docs/SYSCALLS.md
 syscall-coverage:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -225,14 +228,14 @@ qemu-phase11: kernel-phase11
 net-test: kernel-phase11
     ./scripts/net-test.sh
 
-# ── Phase 16: sbsa-ref (EL3 monitor + TrustZone) ──────────────────────────────
+# ── sbsa-ref: EL3 monitor + TrustZone ─────────────────────────────────────────
 
 # Build every server binary *for the sbsa-ref machine*: linked at the 1 TiB
 # RAM window (TANIX_LINK_SHIFT), into a separate target dir (target-sbsa)
 # so the virt binaries in target/ stay untouched.  The virtio transport
 # guest (zephyr-stub) is built here too so the whole embedded image set
-# comes from one directory.  Phase 20: the shift also walks the map 32 MiB
-# above the raw RAM window to clear the sbsa kernel image (kernel
+# comes from one directory.  The shift also walks the map 32 MiB above the
+# raw RAM window to clear the sbsa kernel image (kernel
 # `machine_base_shift()` in server.rs must match).
 servers-sbsa:
     TANIX_LINK_SHIFT=0xFFC2000000 CARGO_TARGET_DIR=target-sbsa cargo build \
@@ -244,7 +247,7 @@ servers-sbsa:
         --package tanix-counter --package tanix-clock --package tanix-ramfs \
         --package tanix-shell --package tanix-libdrv --package tanix-net \
         --package tanix-ping --package tanix-pong --package tanix-sec \
-        --package tanix-fs --package tanix-can \
+        --package tanix-fs --package tanix-can --package tanix-can-demo \
         --target {{TARGET}}
 
 # Build the kernel for sbsa-ref (feature sbsa-ref: EL3-reset boot, EL3
@@ -257,14 +260,14 @@ kernel-sbsa: servers-sbsa
 
 # Boot the sbsa-ref kernel in QEMU: EL3 → monitor → EL2 → EL1, TrustZone
 # secure payload on the second serial (target-sbsa/sec.log), PSCI from the
-# EL3 monitor, phase-16 TCB-measurement + world-switch demos, then the
+# EL3 monitor, TCB-measurement + world-switch demos, then the
 # machine-agnostic servers (init/pm/mem/dev/worker/net/hog/ping/pong).
 qemu-sbsa: kernel-sbsa
     ./scripts/qemu-sbsa.sh
 
-# ── Phase 21: co-tenant RTOS guests ────────────────────────────────────────────
+# ── Co-tenant RTOS guests ──────────────────────────────────────────────────────
 
-# Build the Phase-21 RTOS guest binary (base-0 linked, loaded into allocated
+# Build the RTOS guest binary (base-0 linked, loaded into allocated
 # guest RAM like zephyr-stub — no TANIX_LINK_SHIFT needed).
 rtos-guest:
     cargo build --package {{RTOS_PKG}} --target {{TARGET}}
@@ -273,8 +276,8 @@ rtos-guest:
 rtos-guest-sbsa:
     CARGO_TARGET_DIR=target-sbsa cargo build --package {{RTOS_PKG}} --target {{TARGET}}
 
-# sbsa kernel with the real Zephyr stub (phases 3/14) AND the Phase-21 RTOS
-# guest (co-tenant demo) embedded.
+# sbsa kernel with the real Zephyr stub AND the co-tenant RTOS guest
+# (demo) embedded.
 kernel-sbsa-rtos: servers-sbsa rtos-guest-sbsa
     CARGO_TARGET_DIR=target-sbsa TANIX_SERVER_TARGET_DIR=target-sbsa \
         cargo build --package {{KERNEL_PKG}} --target {{TARGET}} \
@@ -284,11 +287,11 @@ kernel-sbsa-rtos: servers-sbsa rtos-guest-sbsa
 qemu-sbsa-rtos: kernel-sbsa-rtos
     ./scripts/qemu-sbsa.sh
 
-# ── Phase 23: QCS6490 real-hardware target ────────────────────────────────────
+# ── QCS6490 real-hardware target ──────────────────────────────────────────────
 
 # Build the kernel for QCS6490 (Radxa Dragon Q6A / RUBIK Pi 3).
 # Feature flags: qcs6490 (enables gunyah probe + GENI UART + QCS6490 machine
-# table).  No embedded servers yet — Phase 23 is a bare-metal boot probe.
+# table).  No embedded servers yet — this is a bare-metal boot probe.
 # Produces: target/aarch64-unknown-none/debug/tanix-kernel
 kernel-qcs6490:
     cargo build --package {{KERNEL_PKG}} --target {{TARGET}} \
@@ -302,7 +305,7 @@ kernel-qcs6490:
 # The .efi file is the one you copy to the board's SD card ESP as either:
 #   /EFI/BOOT/BOOTAA64.EFI  (fallback boot, replaces default)
 #   /EFI/tanix/tanix.efi    (entry pointed to by /loader/entries/tanix.conf)
-# See docs/PHASE23_BOOT.md for the full procedure.
+# See docs/hardware/DRAGON_Q6A.md for the full procedure.
 kernel-qcs6490-efi: kernel-qcs6490
     python3 scripts/elf2efi.py \
         target/aarch64-unknown-none/debug/tanix-kernel \

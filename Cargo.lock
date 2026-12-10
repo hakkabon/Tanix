@@ -16,6 +16,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "tanix-can-demo"
+version = "0.1.0"
+dependencies = [
+ "tanix-libsys",
+]
+
+[[package]]
 name = "tanix-clock"
 version = "0.1.0"
 dependencies = [

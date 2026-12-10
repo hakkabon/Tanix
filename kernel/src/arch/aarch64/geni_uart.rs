@@ -24,9 +24,9 @@
 //! Polling TX only (all the kernel needs for early-boot logging).
 //! RX is not needed by the kernel itself — it only matters for the future
 //! shell / interactive server layer, which speaks to the kernel through
-//! IPC, not raw UART.  A minimal RX poll path is included for Phase 23
-//! UART probing (confirming "hello" echoed back from a terminal is the
-//! Day-3 success criterion in `docs/PHASE23_CHECKLIST.md`).
+//! IPC, not raw UART.  A minimal RX poll path is included for bring-up
+//! probing (confirming "hello" echoed back from a terminal is the console
+//! success criterion in `docs/hardware/DRAGON_Q6A.md`).
 //!
 //! ## Register map
 //! All offsets are relative to the SE (Serial Engine) base address

@@ -57,7 +57,7 @@ fn main() {
     for name in [
         "init", "pm", "mem", "dev", "worker", "display", "ui-demo", "hog",
         "wm", "counter", "clock", "ramfs", "shell", "net", "ping", "pong",
-        "sec", "fs", "can",
+        "sec", "fs", "can", "can-demo",
     ] {
         let path = format!(
             "../../{}/aarch64-unknown-none/{}/tanix-{}",

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Generic boot-assertion smoke test — Phase 22 (CI harness).
+# Generic boot-assertion smoke test (CI harness).
 #
 # Boots a kernel image in QEMU, waits for one or more log markers to
 # appear on the serial console within a timeout, and exits non-zero if
@@ -107,20 +107,22 @@ for marker in "${EXPECT[@]}"; do
     fi
 done
 
-for marker in "${EXPECT_SEC[@]}"; do
-    if [[ -z "${SEC_LOG}" ]]; then
-        echo "FAIL: --expect-sec given but no --sec-log path" >&2
-        FAIL=$((FAIL + 1))
-        continue
-    fi
-    if wait_for_in "${SEC_LOG}" "${marker}"; then
-        echo "PASS: secure-console marker '${marker}'"
-        PASS=$((PASS + 1))
-    else
-        echo "FAIL: secure-console marker '${marker}' not seen within ${TIMEOUT}s"
-        FAIL=$((FAIL + 1))
-    fi
-done
+if [[ ${#EXPECT_SEC[@]} -gt 0 ]]; then
+    for marker in "${EXPECT_SEC[@]}"; do
+        if [[ -z "${SEC_LOG}" ]]; then
+            echo "FAIL: --expect-sec given but no --sec-log path" >&2
+            FAIL=$((FAIL + 1))
+            continue
+        fi
+        if wait_for_in "${SEC_LOG}" "${marker}"; then
+            echo "PASS: secure-console marker '${marker}'"
+            PASS=$((PASS + 1))
+        else
+            echo "FAIL: secure-console marker '${marker}' not seen within ${TIMEOUT}s"
+            FAIL=$((FAIL + 1))
+        fi
+    done
+fi
 
 echo "──────────────────────────────────────────────"
 echo "PASS ${PASS}  FAIL ${FAIL}"

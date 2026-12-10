@@ -50,9 +50,21 @@ static mut BAR_WINDOW_RT: usize = BAR_WINDOW_VIRT;
 pub fn pci_init() {
     unsafe {
         let m = sys::boot_info().machine;
-        ECAM_BASE_RT = if m == MACHINE_SBSA_REF { ECAM_BASE_SBSA } else { ECAM_BASE_VIRT };
-        INTX_BASE_RT = if m == MACHINE_SBSA_REF { INTX_BASE_SBSA } else { INTX_BASE_VIRT };
-        BAR_WINDOW_RT = if m == MACHINE_SBSA_REF { BAR_WINDOW_SBSA } else { BAR_WINDOW_VIRT };
+        ECAM_BASE_RT = if m == MACHINE_SBSA_REF {
+            ECAM_BASE_SBSA
+        } else {
+            ECAM_BASE_VIRT
+        };
+        INTX_BASE_RT = if m == MACHINE_SBSA_REF {
+            INTX_BASE_SBSA
+        } else {
+            INTX_BASE_VIRT
+        };
+        BAR_WINDOW_RT = if m == MACHINE_SBSA_REF {
+            BAR_WINDOW_SBSA
+        } else {
+            BAR_WINDOW_VIRT
+        };
     }
 }
 
@@ -106,11 +118,7 @@ pub struct VirtioCap {
 
 #[inline]
 fn cfg_addr(b: Bdf, off: usize) -> usize {
-    ecam_base()
-        | ((b.0 as usize) << 20)
-        | ((b.1 as usize) << 15)
-        | ((b.2 as usize) << 12)
-        | off
+    ecam_base() | ((b.0 as usize) << 20) | ((b.1 as usize) << 15) | ((b.2 as usize) << 12) | off
 }
 
 pub fn read8(b: Bdf, off: usize) -> u8 {
@@ -284,7 +292,13 @@ pub fn virtio_caps(b: Bdf, out: &mut [VirtioCap]) -> usize {
                     }
                 }
                 if n < out.len() {
-                    out[n] = VirtioCap { cfg_type, bar, offset, size, notify_mult };
+                    out[n] = VirtioCap {
+                        cfg_type,
+                        bar,
+                        offset,
+                        size,
+                        notify_mult,
+                    };
                     n += 1;
                 }
             }
@@ -297,7 +311,7 @@ pub fn virtio_caps(b: Bdf, out: &mut [VirtioCap]) -> usize {
 /// Map `size` bytes at physical `base` into this task's address space
 /// (Device-nGnRnE, page-aligned) and return the base (identity map).
 pub fn map_mmio(base: u64, size: usize) -> Result<u64, i32> {
-    let pages = (size + 4095) / 4096;
+    let pages = size.div_ceil(4096);
     if sys::map_device(base, pages as u32) != 0 {
         return Err(-1);
     }

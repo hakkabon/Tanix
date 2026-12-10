@@ -130,6 +130,12 @@ pub fn init_tick() {
     // wait for ISTATUS with IRQs masked — if this never fires, the CNTP
     // interrupt line is not reaching the GIC.
     unsafe {
+        // Preserve the caller's IRQ mask state: CPU 0 calls this with the
+        // tick already live, while a secondary calls it from the boot path
+        // with IRQs masked.  Unconditionally unmasking here used to leave
+        // the secondary's first scheduler lock/context switch interruptible.
+        let daif: u64;
+        core::arch::asm!("mrs {d}, daif", d = out(reg) daif, options(nomem, nostack));
         core::arch::asm!("msr daifset, #2", options(nomem, nostack)); // mask IRQ
         arm(frequency() / 100);
         let t0 = read_count();
@@ -159,11 +165,16 @@ pub fn init_tick() {
         } else {
             log::error!("timer: self-test — CNTP never asserted ISTATUS");
         }
-        core::arch::asm!("msr daifclr, #2", options(nomem, nostack)); // unmask IRQ
+        // Restore the caller's DAIF (not an unconditional unmask).
+        core::arch::asm!("msr daif, {d}", d = in(reg) daif, options(nomem, nostack));
         arm_next();
     }
 
-    log::info!("timer: preemption tick armed ({} ms, {} Hz)", TICK_PERIOD_MS, frequency() / 1000 * 1000 / TICK_PERIOD_MS);
+    log::info!(
+        "timer: preemption tick armed ({} ms, {} Hz)",
+        TICK_PERIOD_MS,
+        frequency() / 1000 * 1000 / TICK_PERIOD_MS
+    );
 }
 
 /// Called from the IRQ handler on every physical-timer interrupt: count it

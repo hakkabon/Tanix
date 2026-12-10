@@ -1,6 +1,6 @@
 name: CI
 
-# Phase 22 — QEMU CI harness: build + lint the workspace, then boot the
+# QEMU CI harness: build + lint the workspace, then boot the
 # two machine targets (virt, sbsa-ref) under QEMU and assert on serial
 # console markers that each milestone actually ran, not just that it
 # compiled. Mirrors the recipes in `justfile` / `scripts/*.sh` so a
@@ -35,7 +35,7 @@ jobs:
       - name: clippy (whole workspace, warnings as errors)
         run: just lint-all
 
-  # ── virt: build every phase-11 server set + kernel, boot, assert ───────────
+  # ── virt: build the SMP/socket server set + kernel, boot, assert ───────────
   virt-phase11-boot:
     runs-on: ubuntu-latest
     needs: lint
@@ -131,7 +131,7 @@ jobs:
             --expect "phase 20: filesystem server spawned" \
             --expect-sec "armed — secure world alive"
 
-  # ── sbsa-ref: Phase 21 co-tenant RTOS guest (current head-of-line demo) ────
+  # ── sbsa-ref: co-tenant RTOS guest (current head-of-line demo) ─────────────
   sbsa-rtos-boot:
     runs-on: ubuntu-latest
     needs: lint
