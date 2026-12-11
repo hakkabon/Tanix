@@ -282,3 +282,148 @@ pub fn ram_bounds() -> (PhysAddr, usize) {
 pub fn free_frames() -> usize {
     unsafe { (*core::ptr::addr_of!(FRAME_ALLOC)).free_frames() }
 }
+
+// ── User frame grants ─────────────────────────────────────────────────────────
+//
+// `SYS_ALLOC_FRAMES` hands a physical run to one task.  The bitmap only
+// knows used/free, so this table records *who* owns each run; free, share,
+// unshare and map_cow then require the caller to be that task.  A run is
+// tracked as one exact (base, pages) grant — the current ABI allocates and
+// releases whole runs.
+//
+// Entries are dropped when the owning task dies, but the frames are **not**
+// freed: the dead task's pages may still be mapped into a peer (there is no
+// revoke/unmap path yet), so recycling them would be a use-after-free.  The
+// grant slot is reclaimed; the physical frames leak until reboot.
+
+/// Maximum number of live user frame allocations tracked at once.
+pub const MAX_FRAME_GRANTS: usize = 128;
+
+#[derive(Clone, Copy)]
+struct FrameGrant {
+    base: PhysAddr,
+    pages: usize,
+    /// Owning task id (`Scheduler::current_id()` at allocation).
+    owner: u32,
+}
+
+struct GrantTable {
+    entries: [Option<FrameGrant>; MAX_FRAME_GRANTS],
+}
+
+/// Serializes all grant-table access.  Lock order: `GRANT_LOCK` is taken
+/// inside `SCHED_LOCK` (syscalls) and never while `FRAME_LOCK` is held.
+static GRANT_LOCK: crate::sync::SpinLock = crate::sync::SpinLock::new();
+
+/// Interior mutability for the grant table; every access goes through
+/// `GRANT_LOCK`, so the `unsafe impl Sync` is sound.
+struct GrantCell(core::cell::UnsafeCell<GrantTable>);
+// SAFETY: `GRANT_LOCK` is the only way the table is read or written.
+unsafe impl Sync for GrantCell {}
+
+static GRANTS: GrantCell = GrantCell(core::cell::UnsafeCell::new(GrantTable {
+    entries: [None; MAX_FRAME_GRANTS],
+}));
+
+/// Validate a page-aligned run and return its end address.  Rejects empty,
+/// unaligned, non-RAM and overflowing ranges.
+fn grant_run_end(base: PhysAddr, pages: usize) -> Option<PhysAddr> {
+    if pages == 0 || base & (PAGE_SIZE - 1) != 0 {
+        return None;
+    }
+    let size = pages.checked_mul(PAGE_SIZE)?;
+    let end = base.checked_add(size)?;
+    let (ram_start, ram_size) = ram_bounds();
+    let ram_end = ram_start.checked_add(ram_size)?;
+    if base < ram_start || end > ram_end {
+        return None;
+    }
+    Some(end)
+}
+
+/// Record `[base, base + pages*PAGE_SIZE)` as owned by `owner`.
+///
+/// Rejects invalid runs, overlap with an existing grant, and a full table.
+/// Returns `false` on rejection (the caller must then free the frames).
+pub fn record_grant(base: PhysAddr, pages: usize, owner: u32) -> bool {
+    let Some(end) = grant_run_end(base, pages) else {
+        return false;
+    };
+    GRANT_LOCK.lock();
+    let table = unsafe { &mut *GRANTS.0.get() };
+    let overlaps = table.entries.iter().flatten().any(|g| {
+        let g_end = g.base + g.pages * PAGE_SIZE;
+        base < g_end && g.base < end
+    });
+    if overlaps {
+        GRANT_LOCK.unlock();
+        return false;
+    }
+    let recorded = match table.entries.iter_mut().find(|e| e.is_none()) {
+        Some(slot) => {
+            *slot = Some(FrameGrant { base, pages, owner });
+            true
+        }
+        None => false,
+    };
+    GRANT_LOCK.unlock();
+    recorded
+}
+
+/// True when exactly this run is recorded and owned by `owner`.
+pub fn grant_owned(base: PhysAddr, pages: usize, owner: u32) -> bool {
+    if grant_run_end(base, pages).is_none() {
+        return false;
+    }
+    GRANT_LOCK.lock();
+    let table = unsafe { &*GRANTS.0.get() };
+    let owned = table
+        .entries
+        .iter()
+        .flatten()
+        .any(|g| g.base == base && g.pages == pages && g.owner == owner);
+    GRANT_LOCK.unlock();
+    owned
+}
+
+/// Remove an exact run if `owner` holds it.  Returns `false` for an
+/// unknown run, a foreign run, or a double release.
+pub fn release_grant(base: PhysAddr, pages: usize, owner: u32) -> bool {
+    if grant_run_end(base, pages).is_none() {
+        return false;
+    }
+    GRANT_LOCK.lock();
+    let table = unsafe { &mut *GRANTS.0.get() };
+    let mut released = false;
+    for slot in table.entries.iter_mut() {
+        if matches!(slot, Some(g) if g.base == base && g.pages == pages && g.owner == owner) {
+            *slot = None;
+            released = true;
+            break;
+        }
+    }
+    GRANT_LOCK.unlock();
+    released
+}
+
+/// Forget every grant owned by a dead task.  The frames themselves are not
+/// returned to the allocator (see the module note above).
+pub fn release_owner(owner: u32) {
+    GRANT_LOCK.lock();
+    let table = unsafe { &mut *GRANTS.0.get() };
+    let mut dropped = 0usize;
+    for slot in table.entries.iter_mut() {
+        if matches!(slot, Some(g) if g.owner == owner) {
+            *slot = None;
+            dropped += 1;
+        }
+    }
+    GRANT_LOCK.unlock();
+    if dropped != 0 {
+        log::debug!(
+            "frame: dropped {} grant(s) for dead task {}",
+            dropped,
+            owner
+        );
+    }
+}

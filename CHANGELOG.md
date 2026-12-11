@@ -9,6 +9,16 @@ dates/groupings are best-effort.
 
 ## [Unreleased] — CAN-FD IPC, syscall hardening, and shipped-feature docs
 
+- Enforced task and frame authority: `spawn`/`exec`/`exit_task` now
+  require kernel-granted capability bits and parent ownership, children
+  can never receive more task-control authority than their creator,
+  duplicate live images are rejected (fixed-address images cannot be
+  instantiated twice), and frame free/share/unshare/COW operations are
+  restricted to the allocating task.  Device-service images require
+  `SPAWN` authority so an app-level `exec` cannot inherit their MMIO
+  mappings.  `pm` now validates its own clients (only the root server may
+  request spawns; exits are limited to the target itself or its recorded
+  parent) so it cannot be used as a proxy around those kernel checks.
 - Hardened the syscall boundary: every EL0 buffer is validated
   page-by-page (EL0 access, write permission, Normal memory), read and
   write copies go through translated physical addresses, and the complete

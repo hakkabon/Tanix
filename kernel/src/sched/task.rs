@@ -191,6 +191,12 @@ pub struct Task {
     /// CPU affinity (Phase 11): `None` = any core may run this task;
     /// `Some(cpu)` = only core `cpu` (used for the per-CPU idle tasks).
     pub cpu_affinity: Option<usize>,
+    /// Creator of this task (`TaskId(0)` = the kernel boot context).  A
+    /// parent may kill or replace its children without holding `AUTH_KILL`.
+    pub parent: TaskId,
+    /// Kernel-granted task-control authority (`server::AUTH_*`), fixed at
+    /// spawn and never raised afterwards.
+    pub authority: u8,
     // ── Phase 4 IPC state ────────────────────────────────────────────────────
     /// True while this task is blocked in `receive`.
     pub recv_blocked: bool,
@@ -241,6 +247,8 @@ impl Task {
             ttbr0: 0,
             priority: super::PRIO_IDLE,
             cpu_affinity: Some(0), // slot 0 = CPU 0's boot context only
+            parent: TaskId(0),
+            authority: 0,
             recv_blocked: false,
             recv_filter: M_ANY,
             recv_buf: 0,
@@ -271,6 +279,8 @@ impl Task {
             ttbr0: 0,
             priority: super::PRIO_NORMAL,
             cpu_affinity: None,
+            parent: TaskId(0),
+            authority: 0,
             recv_blocked: false,
             recv_filter: M_ANY,
             recv_buf: 0,
@@ -444,6 +454,8 @@ impl Scheduler {
         boot: BootInfo,
         image_base: usize,
         image_end: usize,
+        parent: TaskId,
+        authority: u8,
     ) -> Option<TaskId> {
         let slot_idx = (1..IDLE_SLOT_BASE).find(|i| self.tasks[*i].is_none())?;
         let slot = &mut self.tasks[slot_idx];
@@ -452,6 +464,8 @@ impl Scheduler {
         let t = slot.insert(Task::new(id, name, 0, 0));
         t.boot = boot;
         t.boot.task_id = id.0;
+        t.parent = parent;
+        t.authority = authority;
         unsafe {
             core::ptr::write_volatile(boot_info as *mut BootInfo, t.boot);
         }
@@ -690,6 +704,8 @@ pub fn spawn_server_user(
     boot: BootInfo,
     image_base: usize,
     image_end: usize,
+    parent: TaskId,
+    authority: u8,
 ) -> Option<TaskId> {
     let lock = sched_lock();
     lock.lock();
@@ -704,6 +720,8 @@ pub fn spawn_server_user(
             boot,
             image_base,
             image_end,
+            parent,
+            authority,
         )
     };
     lock.unlock();
@@ -723,6 +741,8 @@ pub(crate) unsafe fn spawn_server_user_locked(
     boot: BootInfo,
     image_base: usize,
     image_end: usize,
+    parent: TaskId,
+    authority: u8,
 ) -> Option<TaskId> {
     unsafe {
         (*core::ptr::addr_of_mut!(SCHEDULER)).spawn_user(
@@ -735,6 +755,8 @@ pub(crate) unsafe fn spawn_server_user_locked(
             boot,
             image_base,
             image_end,
+            parent,
+            authority,
         )
     }
 }
@@ -752,6 +774,31 @@ pub fn add_idle(cpu: usize) -> usize {
 /// Id of the currently running task (0 = kernel boot context).
 pub fn current_id() -> TaskId {
     unsafe { (*core::ptr::addr_of_mut!(SCHEDULER)).current_id() }
+}
+
+/// Task-control authority of the currently running task (0 for kernel
+/// contexts and unprivileged tasks).  Valid while `SCHED_LOCK` is held.
+pub fn current_authority() -> u8 {
+    unsafe {
+        (*core::ptr::addr_of!(SCHEDULER)).tasks[crate::smp::current_idx()]
+            .as_ref()
+            .map(|t| t.authority)
+            .unwrap_or(0)
+    }
+}
+
+/// Id of the live (non-zombie) task named `name`, if any.  Duplicate live
+/// images are rejected at spawn, so this is unambiguous.  Valid while
+/// `SCHED_LOCK` is held.
+pub fn find_live_task(name: &str) -> Option<TaskId> {
+    unsafe {
+        (*core::ptr::addr_of!(SCHEDULER))
+            .tasks
+            .iter()
+            .flatten()
+            .find(|t| t.state != TaskState::Zombie && t.name_str() == name)
+            .map(|t| t.id)
+    }
 }
 
 /// Image bounds `(image_base, image_end)` of the currently running task —
@@ -1187,6 +1234,9 @@ pub unsafe fn kill_task_locked(id: TaskId) -> bool {
         t.ttbr0 = 0;
         crate::mem::page_table::free_task_tables(victim_ttbr0 as usize);
     }
+    // The victim can no longer free its own frames; forget the ownership
+    // records without recycling the frames (peers may still map them).
+    crate::mem::frame::release_owner(id.0);
     true
 }
 
@@ -1201,12 +1251,10 @@ pub fn exit_current() -> ! {
         let sched = &mut *core::ptr::addr_of_mut!(SCHEDULER);
         let cpu = crate::smp::cpu_index();
         let idx = crate::smp::current_idx();
+        let me = sched.current_id();
         sched.set_state(idx, TaskState::Zombie);
-        log::debug!(
-            "task {:?} '{}' exited",
-            sched.current_id(),
-            sched.current_name()
-        );
+        log::debug!("task {:?} '{}' exited", me, sched.current_name());
+        crate::mem::frame::release_owner(me.0);
         // Switch to the next runnable task; nothing must return here.
         let next = sched.pick_next(cpu);
         let from = sched.ctx_ptr(idx);

@@ -101,7 +101,10 @@ pub fn receive(filter: i32) -> (u32, Message) {
     ((rc as i32).max(0) as u32, msg)
 }
 
-/// `spawn(name)` — start a registered server.  Returns its task id or -errno.
+/// `spawn(name)` — start a registered server.  Returns its task id or
+/// -errno (`-1` without `SPAWN` authority, `-17` if the image is live).
+/// The child is parented to the caller and can never receive more
+/// task-control authority than the caller holds.
 pub fn spawn(name: &str) -> i32 {
     let mut buf = [0u8; 16];
     let n = name.len().min(buf.len() - 1);
@@ -118,6 +121,8 @@ pub fn who(name: &str) -> i32 {
 }
 
 /// `exit_task(pid)` — kill another task.  Returns `0` on success.
+/// A task may always exit itself; killing another task requires `KILL`
+/// authority or being its parent (`-1` otherwise).
 pub fn exit_task(pid: u32) -> i32 {
     unsafe { raw_syscall(SYS_EXIT_TASK, pid as u64, 0, 0) as i32 }
 }
@@ -137,7 +142,9 @@ pub fn alloc_frames(n: u32) -> u64 {
     unsafe { raw_syscall(SYS_ALLOC_FRAMES, n as u64, 0, 0) }
 }
 
-/// `free_frames(base, n)`.
+/// `free_frames(base, n)` — release a run returned by `alloc_frames`.
+/// Only the task that allocated the exact run may free it; a foreign or
+/// already-released run returns `-13` (`EACCES`).
 pub fn free_frames(base: u64, n: u32) -> i32 {
     unsafe { raw_syscall(SYS_FREE_FRAMES, base, n as u64, 0) as i32 }
 }
@@ -145,14 +152,15 @@ pub fn free_frames(base: u64, n: u32) -> i32 {
 /// `share_frames(base, pages, task)` — Phase 8.  Maps the frame run
 /// `base .. base+pages*4096` into `task`'s address space (identity VA ==
 /// phys), so the two servers can share a buffer.  The caller must own the
-/// frames (`alloc_frames`).
+/// exact run (`alloc_frames`) and `task` must be live; `-13` otherwise.
 pub fn share_frames(base: u64, pages: u32, task: u32) -> i32 {
     unsafe { raw_syscall(SYS_SHARE_FRAMES, base, pages as u64, task as u64) as i32 }
 }
 
 /// `unshare_frames(base, pages, task)` — Phase 8 mirror: demote the run in
 /// `task`'s table (the owning task keeps its own mapping; free the frames
-/// only after unsharing).
+/// only after unsharing).  Like `share_frames`, the caller must own the
+/// exact run and `task` must be live.
 pub fn unshare_frames(base: u64, pages: u32, task: u32) -> i32 {
     unsafe { raw_syscall(SYS_UNSHARE_FRAMES, base, pages as u64, task as u64) as i32 }
 }
@@ -164,8 +172,10 @@ pub fn sleep(ms: u32) -> i32 {
 }
 
 /// `exec(name)` — Phase 9.  Start an app from the kernel's embedded image
-/// registry, replacing any live instance of the same app.  Returns the new
-/// task id, or a negative error.
+/// registry, replacing a live instance of the same app.  Returns the new
+/// task id, or a negative error.  Requires `EXEC` authority; a live
+/// instance may only be retired by its parent or a task with `KILL`
+/// authority, and MMIO-owning device images also require `SPAWN`.
 pub fn exec(name: &str) -> i32 {
     let mut buf = [0u8; 16];
     let n = name.len().min(buf.len() - 1);
@@ -205,7 +215,8 @@ pub fn map_demand(va: usize, pages: u32) -> i32 {
 /// `map_cow(phys, pages, task)` — map the frame run `phys` as shared
 /// read-only (copy-on-write) into task `task`'s address space.  The first
 /// write by that task gets a private copy; other aliases keep the shared
-/// frame.  Returns 0, or negative errno.
+/// frame.  The caller must own the exact run.  Returns 0, or negative
+/// errno (`-13` for a foreign run).
 pub fn map_cow(phys: u64, pages: u32, task: u32) -> i32 {
     unsafe { raw_syscall(SYS_MAP_COW, phys, pages as u64, task as u64) as i32 }
 }

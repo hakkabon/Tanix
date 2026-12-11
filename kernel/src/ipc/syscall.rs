@@ -40,10 +40,15 @@
 
 use crate::mem::{frame, page_table, user, PAGE_SIZE};
 use crate::sched::task::{
-    context_switch_unlock, current_ttbr0, kill_task_locked, poke_idle_secondaries, sched_lock,
-    Scheduler,
+    context_switch_unlock, current_authority, current_ttbr0, find_live_task, kill_task_locked,
+    poke_idle_secondaries, sched_lock, Scheduler,
 };
 use crate::sched::{Message, PendingSend, StagedSend, TaskId, TaskState, M_ANY};
+
+/// Task-control / ownership denial: the caller lacks the capability.
+const EPERM: i32 = -1;
+/// Frame ownership denial: the run exists but belongs to another task.
+const EACCES: i32 = -13;
 
 // ── Syscall numbers (must match `servers/libtanix-sys/src/sys.rs`) ────────────
 
@@ -382,13 +387,36 @@ unsafe fn read_name(name: u64, buf: &mut [u8; 16]) -> Result<&str, i32> {
 
 /// `spawn(name) -> new task id | -errno`.  Name is a NUL-terminated string
 /// in the caller's memory.
+///
+/// Requires `AUTH_SPAWN`, and the created image may not carry authority
+/// bits the caller does not already hold (a process manager cannot be
+/// forged by an app).  The child's parent is the caller.
 unsafe fn sys_spawn(name: u64) -> i32 {
+    let caller = crate::sched::task::current_id();
+    let authority = current_authority();
+    if authority & crate::server::AUTH_SPAWN == 0 {
+        log::warn!(
+            "spawn: task '{}' denied (no SPAWN authority)",
+            crate::sched::task::current_name()
+        );
+        return EPERM;
+    }
     let mut buf = [0u8; 16];
     let s = match read_name(name, &mut buf) {
         Ok(s) => s,
         Err(e) => return e,
     };
-    match crate::server::spawn_by_name_locked(s) {
+    let granted = crate::server::authority_for(s);
+    if granted & !authority != 0 {
+        log::warn!(
+            "spawn: task '{}' cannot grant authority {:#x} to '{}'",
+            crate::sched::task::current_name(),
+            granted,
+            s
+        );
+        return EPERM;
+    }
+    match crate::server::spawn_by_name_as_locked(s, caller, granted) {
         Ok(id) => id.0 as i32,
         Err(e) => e,
     }
@@ -398,23 +426,78 @@ unsafe fn sys_spawn(name: u64) -> i32 {
 /// registry and start it, *replacing* any live instance of the same image
 /// (the images link at fixed addresses, so at most one instance can run).
 /// Returns the new task id (or -errno).
+///
+/// Requires `AUTH_EXEC`; the caller may not mint an image with authority
+/// it lacks, and may only retire a live instance it owns or has
+/// `AUTH_KILL` for.  Device-service images (MMIO capabilities) need
+/// `AUTH_SPAWN` so an app-level exec cannot inherit their mappings.
 unsafe fn sys_exec(name: u64) -> i32 {
+    let caller = crate::sched::task::current_id();
+    let authority = current_authority();
+    if authority & crate::server::AUTH_EXEC == 0 {
+        log::warn!(
+            "exec: task '{}' denied (no EXEC authority)",
+            crate::sched::task::current_name()
+        );
+        return EPERM;
+    }
     let mut buf = [0u8; 16];
     let s = match read_name(name, &mut buf) {
         Ok(s) => s,
         Err(e) => return e,
     };
+    let granted = crate::server::authority_for(s);
+    if granted & !authority != 0 {
+        log::warn!(
+            "exec: task '{}' cannot grant authority {:#x} to '{}'",
+            crate::sched::task::current_name(),
+            granted,
+            s
+        );
+        return EPERM;
+    }
+    if crate::server::has_mmio_caps(s) && authority & crate::server::AUTH_SPAWN == 0 {
+        log::warn!(
+            "exec: task '{}' denied device image '{}' (needs SPAWN)",
+            crate::sched::task::current_name(),
+            s
+        );
+        return EPERM;
+    }
+
     // Exec replaces: retire a live task of the same name first (its image
     // region is reloaded below — it must not be running when we zero it).
-    let sched = crate::sched::task::scheduler();
-    for t in sched.task_slots().iter().flatten() {
-        if t.name_str() == s && t.state != TaskState::Zombie {
-            log::trace!("exec: killing previous '{}' instance {:?}", s, t.id);
-            let _ = kill_task_locked(t.id);
-            break;
+    if let Some(target) = find_live_task(s) {
+        if target == caller {
+            // Replacing the calling image would retire the task that is
+            // still executing this syscall; it would return to EL0 as a
+            // zombie and never be picked again.  There is no exec-self
+            // user yet, so deny instead of implementing it half-way.
+            log::warn!(
+                "exec: task '{}' cannot replace itself",
+                crate::sched::task::current_name()
+            );
+            return EPERM;
+        }
+        let parent = {
+            let sched = crate::sched::task::scheduler();
+            sched.task_by_id(target).map(|t| t.parent)
+        };
+        if authority & crate::server::AUTH_KILL == 0 && parent != Some(caller) {
+            log::warn!(
+                "exec: task '{}' denied replacing live '{}' ({:?})",
+                crate::sched::task::current_name(),
+                s,
+                target
+            );
+            return EPERM;
+        }
+        log::trace!("exec: killing previous '{}' instance {:?}", s, target);
+        if !kill_task_locked(target) {
+            return -3;
         }
     }
-    match crate::server::spawn_by_name_locked(s) {
+    match crate::server::spawn_by_name_as_locked(s, caller, granted) {
         Ok(id) => {
             log::info!("exec: '{}' started as {:?}", s, id);
             id.0 as i32
@@ -430,21 +513,41 @@ unsafe fn sys_who(name: u64) -> i32 {
         Ok(s) => s,
         Err(_) => return -1,
     };
-    let sched = crate::sched::task::scheduler();
-    for t in sched.task_slots().iter().flatten() {
-        if t.name_str() == s && t.state != TaskState::Zombie {
-            return t.id.0 as i32;
-        }
+    match find_live_task(s) {
+        Some(id) => id.0 as i32,
+        None => -1,
     }
-    -1
 }
 
 /// `exit_task(pid)` — kill another task.
+///
+/// A task may always exit itself.  Otherwise the caller needs `AUTH_KILL`
+/// or must be the target's parent; kernel/idle contexts can never be
+/// targets.
 unsafe fn sys_exit_task(pid: u32) -> i32 {
+    let me = crate::sched::task::current_id();
+    let (parent, is_idle) = {
+        let sched = crate::sched::task::scheduler();
+        match sched.task_by_id(TaskId(pid)) {
+            Some(t) => (t.parent, t.cpu_affinity.is_some()),
+            None => return -3, // no such task
+        }
+    };
+    if pid == 0 || is_idle {
+        return -3;
+    }
+    if pid != me.0 && current_authority() & crate::server::AUTH_KILL == 0 && parent != me {
+        log::warn!(
+            "exit_task: task '{}' denied kill of {}",
+            crate::sched::task::current_name(),
+            pid
+        );
+        return EPERM;
+    }
     if kill_task_locked(TaskId(pid)) {
         0
     } else {
-        -3 // no such task
+        -3
     }
 }
 
@@ -462,10 +565,27 @@ unsafe fn sys_exit() -> ! {
 /// same ABI as Phase 4, where servers simply dereferenced the physical
 /// addresses the kernel handed out.
 unsafe fn sys_alloc_frames(pages: u32) -> u64 {
+    if pages == 0 || pages > 4096 {
+        return 0;
+    }
+    let owner = crate::sched::task::current_id().0;
     let base = match frame::alloc_frames(pages as usize) {
         Some(b) => b,
         None => return 0,
     };
+    if !frame::record_grant(base, pages as usize, owner) {
+        // Grant table full (or a defensive overlap): return the frames
+        // rather than handing out memory the kernel cannot attribute.
+        for i in 0..pages as usize {
+            frame::free_frame(base + i * PAGE_SIZE);
+        }
+        log::warn!(
+            "alloc_frames: task {} could not record {} pages — allocation refused",
+            owner,
+            pages
+        );
+        return 0;
+    }
     let ttbr0 = current_ttbr0();
     if ttbr0 != 0 {
         page_table::map_user_pages(
@@ -490,6 +610,19 @@ unsafe fn sys_alloc_frames(pages: u32) -> u64 {
 /// Demotes the pages back to EL1-only in the calling task's table before
 /// releasing the frames (the frames' contents stay valid for the kernel).
 unsafe fn sys_free_frames(base: u64, pages: u32) -> i32 {
+    if base == 0 || pages == 0 || pages > 4096 || base & (PAGE_SIZE as u64 - 1) != 0 {
+        return -11;
+    }
+    let owner = crate::sched::task::current_id().0;
+    if !frame::release_grant(base as usize, pages as usize, owner) {
+        log::warn!(
+            "free_frames: task '{}' does not own {:#x}+{} pages",
+            crate::sched::task::current_name(),
+            base,
+            pages
+        );
+        return EACCES;
+    }
     let ttbr0 = current_ttbr0();
     for i in 0..pages as usize {
         let pa = base as usize + i * PAGE_SIZE;
@@ -615,13 +748,25 @@ unsafe fn sys_map_cow(phys: u64, pages: u32, task: u32) -> i32 {
     }
     let (ram_base, ram_size) = frame::ram_bounds();
     let size = pages as usize * PAGE_SIZE;
-    if (phys as usize) + size > ram_base + ram_size || (phys as usize) < ram_base {
+    let end = (phys as usize).wrapping_add(size);
+    if end > ram_base + ram_size || (phys as usize) < ram_base {
         return -12; // not managed RAM
+    }
+    let owner = crate::sched::task::current_id().0;
+    if !frame::grant_owned(phys as usize, pages as usize, owner) {
+        log::warn!(
+            "map_cow: task '{}' does not own {:#x}+{} pages",
+            crate::sched::task::current_name(),
+            phys,
+            pages
+        );
+        return EACCES;
     }
     let sched = crate::sched::task::scheduler();
     let ttbr0 = match sched.task_by_id(TaskId(task)) {
-        Some(dst) => dst.ttbr0,
-        None => return -3, // no such task
+        Some(dst) if dst.state != TaskState::Zombie => dst.ttbr0,
+        Some(_) => return -3, // dead task
+        None => return -3,    // no such task
     };
     if ttbr0 == 0 {
         return 0; // kernel-side task — nothing to map
@@ -699,13 +844,24 @@ unsafe fn sys_map_cap(idx: u64) -> u64 {
 /// the owning app allocated).  The frames are NOT re-allocated: the caller
 /// must own them (`alloc_frames`) and the target must not already map them.
 unsafe fn sys_share_frames(base: u64, pages: u32, task: u32) -> i32 {
-    if base == 0 || pages == 0 || pages > 4096 {
+    if base == 0 || pages == 0 || pages > 4096 || base & (PAGE_SIZE as u64 - 1) != 0 {
         return -11;
+    }
+    let owner = crate::sched::task::current_id().0;
+    if !frame::grant_owned(base as usize, pages as usize, owner) {
+        log::warn!(
+            "share_frames: task '{}' does not own {:#x}+{} pages",
+            crate::sched::task::current_name(),
+            base,
+            pages
+        );
+        return EACCES;
     }
     let sched = crate::sched::task::scheduler();
     let ttbr0 = match sched.task_by_id(TaskId(task)) {
-        Some(dst) => dst.ttbr0,
-        None => return -3, // no such task
+        Some(dst) if dst.state != TaskState::Zombie => dst.ttbr0,
+        Some(_) => return -3, // dead task
+        None => return -3,    // no such task
     };
     if ttbr0 == 0 {
         return 0; // kernel-side task — nothing to map
@@ -727,12 +883,23 @@ unsafe fn sys_share_frames(base: u64, pages: u32, task: u32) -> i32 {
 /// back to EL1-only in `task`'s table (the owning task keeps its own
 /// mapping; free the frames only after unsharing).
 unsafe fn sys_unshare_frames(base: u64, pages: u32, task: u32) -> i32 {
-    if base == 0 || pages == 0 || pages > 4096 {
+    if base == 0 || pages == 0 || pages > 4096 || base & (PAGE_SIZE as u64 - 1) != 0 {
         return -11;
+    }
+    let owner = crate::sched::task::current_id().0;
+    if !frame::grant_owned(base as usize, pages as usize, owner) {
+        log::warn!(
+            "unshare_frames: task '{}' does not own {:#x}+{} pages",
+            crate::sched::task::current_name(),
+            base,
+            pages
+        );
+        return EACCES;
     }
     let sched = crate::sched::task::scheduler();
     let ttbr0 = match sched.task_by_id(TaskId(task)) {
-        Some(dst) => dst.ttbr0,
+        Some(dst) if dst.state != TaskState::Zombie => dst.ttbr0,
+        Some(_) => return -3,
         None => return -3,
     };
     if ttbr0 == 0 {
@@ -1064,6 +1231,13 @@ pub unsafe extern "C" fn tanix_syscall(nr: u64, a0: u64, a1: u64, a2: u64) -> u6
         SYS_RECEIVE => sys_receive(a0 as i32, a1, &mut switched) as u64,
         SYS_SPAWN => sys_spawn(a0) as u64,
         SYS_WHO => sys_who(a0) as u64,
+        // Self-exit must switch away with the lock still held: the normal
+        // syscall tail refuses to reschedule a task that is already a
+        // zombie, which would return to EL0 and spin forever.
+        SYS_EXIT_TASK if a0 != 0 && a0 as u32 == crate::sched::task::current_id().0 => {
+            lock.unlock();
+            crate::sched::task::exit_current();
+        }
         SYS_EXIT_TASK => sys_exit_task(a0 as u32) as u64,
         SYS_EXIT => {
             lock.unlock();

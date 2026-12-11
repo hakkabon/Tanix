@@ -171,6 +171,40 @@ pub fn cap_permits(name: &str, base: usize, size: usize) -> bool {
     })
 }
 
+// ── Task authority (Phase 22 hardening) ──────────────────────────────────────
+//
+// Task-control syscalls (`spawn` / `exec` / `exit_task`) are capabilities,
+// not ambient rights.  The kernel grants a fixed authority mask at spawn
+// time based on the boot image name; a syscall-created child can never
+// exceed its creator's mask, and the mask is never raised afterwards.
+
+/// May create new tasks from the embedded image registry.
+pub const AUTH_SPAWN: u8 = 1 << 0;
+/// May replace an image (`exec`) and retire the previous instance.
+pub const AUTH_EXEC: u8 = 1 << 1;
+/// May terminate arbitrary tasks (parents may always terminate children).
+pub const AUTH_KILL: u8 = 1 << 2;
+
+/// Authority granted to a boot image.  `init` is the root server, `pm` is
+/// the process manager, and `shell` may launch app images; every other
+/// server starts with no task-control authority.
+pub fn authority_for(name: &str) -> u8 {
+    match name {
+        "init" | "pm" => AUTH_SPAWN | AUTH_EXEC | AUTH_KILL,
+        "shell" => AUTH_EXEC,
+        _ => 0,
+    }
+}
+
+/// True when `name` owns kernel-granted MMIO windows.  Such images may only
+/// be created by a SPAWN-capable task, so an app that can `exec` cannot
+/// mint a replacement device server (and inherit its mappings by name).
+pub fn has_mmio_caps(name: &str) -> bool {
+    SERVER_MMIO_CAPS
+        .iter()
+        .any(|(n, caps)| *n == name && !caps.is_empty())
+}
+
 // ── Embedded binaries ─────────────────────────────────────────────────────────
 
 #[cfg(feature = "embed-servers")]
@@ -317,7 +351,25 @@ pub fn spawn_by_name(name: &str) -> Result<TaskId, i32> {
 }
 
 /// `spawn_by_name` with `SCHED_LOCK` already held (Phase 11).
+///
+/// Kernel/boot callers use this variant: the task is parented to the boot
+/// context and receives the image's full boot authority.
 pub fn spawn_by_name_locked(name: &str) -> Result<TaskId, i32> {
+    spawn_by_name_as_locked(name, TaskId(0), authority_for(name))
+}
+
+/// Spawn `name` on behalf of `parent` with an explicit authority mask.
+///
+/// The syscall layer must already have checked that the caller may create
+/// this image and that `authority` is a subset of its own mask.  A live
+/// task with the same name is rejected: every image links at one fixed
+/// address, so a second instance would share (and zero) the first one's
+/// code and data.
+pub fn spawn_by_name_as_locked(name: &str, parent: TaskId, authority: u8) -> Result<TaskId, i32> {
+    if crate::sched::task::find_live_task(name).is_some() {
+        log::warn!("server: refusing duplicate live image '{}'", name);
+        return Err(-17); // EEXIST
+    }
     let bin = SERVER_BINS
         .iter()
         .find(|(n, _)| *n == name)
@@ -404,6 +456,8 @@ pub fn spawn_by_name_locked(name: &str) -> Result<TaskId, i32> {
             boot,
             base,
             image_end,
+            parent,
+            authority,
         )
     }
     .ok_or(-8)?;

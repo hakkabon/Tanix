@@ -23,19 +23,19 @@ done
 |---|---------|---------------|-------|
 | 0 | `SYS_SEND` | `can`, `can-demo`, `dev`, `display`, `fs`, `init`, `libtanix-ui`, `mem`, `ping`, `pm`, `pong`, `ramfs`, `shell`, `wm`, `worker` | core IPC primitive, universally used |
 | 1 | `SYS_RECEIVE` | `can`, `can-demo`, `clock`, `counter`, `dev`, `display`, `fs`, `init`, `libtanix-ui`, `mem`, `net`, `ping`, `pm`, `pong`, `ramfs`, `shell`, `ui-demo`, `wm`, `worker` | core IPC primitive |
-| 2 | `SYS_SPAWN` | `init`, `pm` | root server + process manager only, as designed |
+| 2 | `SYS_SPAWN` | `init`, `pm` | requires `AUTH_SPAWN`; child authority is a subset of the caller's |
 | 3 | `SYS_WHO` | `can-demo`, `libtanix-ui`, `ping`, `shell`, `wm`, `worker` | name lookup |
-| 4 | `SYS_EXIT_TASK` | `pm` | process manager only |
+| 4 | `SYS_EXIT_TASK` | `pm` | requires `AUTH_KILL` or parenthood; self-exit always allowed |
 | 5 | `SYS_EXIT` | `can-demo`, `init`, `worker` | |
-| 6 | `SYS_ALLOC_FRAMES` | `display`, `init`, `libtanix-drv`, `libtanix-sys`, `libtanix-ui`, `mem` | |
-| 7 | `SYS_FREE_FRAMES` | `libtanix-ui`, `mem` | narrower than `ALLOC_FRAMES` — see gaps below |
+| 6 | `SYS_ALLOC_FRAMES` | `display`, `init`, `libtanix-drv`, `libtanix-sys`, `libtanix-ui`, `mem` | allocation owned by the calling task |
+| 7 | `SYS_FREE_FRAMES` | `libtanix-ui`, `mem` | owner-only; narrower than `ALLOC_FRAMES` — see gaps below |
 | 8 | `SYS_LOG` | 23 server crates | everything with a heartbeat log line |
 | 9 | `SYS_WAIT_IRQ` | `display`, `libtanix-drv` | `net` polls `IRQ_PENDING`; `fs` uses a synchronous blk loop — see gaps below |
 | 10 | `SYS_YIELD` | `can-demo`, `hog`, `libtanix-ui`, `ping`, `shell` | |
-| 11 | `SYS_SHARE_FRAMES` | `libtanix-ui` | |
-| 12 | `SYS_UNSHARE_FRAMES` | `libtanix-ui` | |
+| 11 | `SYS_SHARE_FRAMES` | `libtanix-ui` | owner-only; live target task |
+| 12 | `SYS_UNSHARE_FRAMES` | `libtanix-ui` | owner-only; live target task |
 | 13 | `SYS_SLEEP` | `clock`, `net`, `sec`, `shell` | |
-| 14 | `SYS_EXEC` | `shell` | sole consumer, by design (interactive exec) |
+| 14 | `SYS_EXEC` | `shell` | sole consumer; requires `EXEC` authority |
 | 15 | `SYS_MAP_DEVICE` | `libtanix-drv` | shared driver library, used by `net`/`fs` transitively |
 | 16 | `SYS_IRQ_PENDING` | `net` | see gaps — the `fs` virtio-blk path doesn't poll this |
 | 17 | `SYS_CACHE_SYNC` | `display`, `libtanix-drv` | shared driver library |
@@ -46,7 +46,7 @@ done
 | 22 | `SYS_KEYBOX_UNSEAL` | `sec` | sbsa-ref only |
 | 23 | `SYS_ATTEST` | `sec` | sbsa-ref only |
 | 24 | `SYS_MAP_DEMAND` | `init` | see gaps below |
-| 25 | `SYS_MAP_COW` | `init` | see gaps below |
+| 25 | `SYS_MAP_COW` | `init` | owner-only; see gaps below |
 | 26 | `SYS_MAP_CAP` | `dev` | sole consumer |
 
 **All 27 syscalls have at least one in-tree caller.**
@@ -75,6 +75,42 @@ keybox syscalls return `-14` (`EFAULT`) for a bad pointer.  `who` keeps its
 returns `-5` / truncates.  Secure-service buffers are staged in kernel
 memory before the SMC, so the EL3 monitor never receives a user VA (which
 would be wrong for non-identity demand-paged mappings).
+
+## Task and frame authority
+
+Task-control and frame syscalls are capability-checked in the kernel
+(`kernel/src/server.rs`, `kernel/src/mem/frame.rs`):
+
+- Every task carries an immutable `authority` mask fixed at spawn. `init`
+  and `pm` receive `SPAWN | EXEC | KILL`; `shell` receives `EXEC`; every
+  other image starts at 0.
+- `spawn` requires `SPAWN`, and the new image's boot authority must be a
+  subset of the caller's. The child's parent is the caller. A live task
+  with the same name is rejected with `-17` (`EEXIST`) because every
+  image links at one fixed address and a duplicate would share (and
+  zero) the first instance's code and data.
+- `exec` requires `EXEC` plus the same subset rule. It may retire a live
+  instance only when the caller holds `KILL` or is that task's parent.
+  Images granted MMIO windows additionally require `SPAWN`, so an
+  app-level exec cannot mint a replacement device server and inherit its
+  mappings by name.
+- `exit_task` allows self-exit; killing anything else needs `KILL` or
+  parenthood. Kernel and idle contexts are never valid targets.
+- `alloc_frames` records the calling task as owner of the exact
+  contiguous run (up to 16 MiB / 4096 pages, at most 128 live grants).
+  `free_frames`, `share_frames`, `unshare_frames` and `map_cow` accept
+  only that run and owner (`-13` otherwise); double-free and foreign
+  release are rejected. Share/unshare/COW targets must be live tasks.
+- Grant records are dropped when the owning task dies, but the frames are
+  not recycled while a peer could still map them (there is no revoke/unmap
+  path yet); those frames leak until reboot rather than risk a
+  use-after-free.
+- `pm` performs privileged task-control syscalls on behalf of clients, so
+  it applies its own policy on top of the kernel checks: only the root
+  server (`init`) may request a spawn, and an exit request is honoured
+  only from the target itself or its recorded parent. This prevents any
+  server with a send capability from using `pm` as an unauthenticated
+  spawn/kill proxy.
 
 ## Known coverage gaps (candidates for future work, not bugs)
 

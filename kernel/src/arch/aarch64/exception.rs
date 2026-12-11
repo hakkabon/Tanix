@@ -200,6 +200,9 @@ unsafe fn kill_faulting_task(esr: u64, elr: u64, far: u64) -> ! {
         t.recv_blocked = false;
         t.recv_buf = 0;
     }
+    // The faulting task cannot free its frames any more; forget the
+    // ownership records without recycling memory that may still be mapped.
+    crate::mem::frame::release_owner(id.0);
 
     // Switch to the next runnable task (this core's idle slot when nothing
     // else is runnable); the zombie never runs again.

@@ -9,8 +9,8 @@
 #![no_main]
 
 use tanix_libsys::abi::{
-    BootInfo, Message, M_ANY, M_PM_EXEC, M_PM_EXEC_REPLY, M_PM_EXIT,
-    M_PM_EXIT_REPLY, M_PM_NOTIFY_EXIT,
+    BootInfo, Message, M_ANY, M_PM_EXEC, M_PM_EXEC_REPLY, M_PM_EXIT, M_PM_EXIT_REPLY,
+    M_PM_NOTIFY_EXIT,
 };
 use tanix_libsys::{fmt::StrBuf, sys};
 
@@ -43,10 +43,27 @@ fn parent_of(pid: u32) -> u32 {
 #[no_mangle]
 pub extern "C" fn server_main(_info: *const BootInfo) -> ! {
     sys::log(0, "pm: up");
+    // pm performs privileged task-control syscalls (it holds SPAWN/EXEC/KILL
+    // authority), so it must decide *who* may ask it to act: the root server
+    // may request spawns, and exits are limited below to the target itself or
+    // its recorded parent.  Without these checks any client could use pm as
+    // an unauthenticated proxy around the kernel's authority model.
+    let root = sys::who("init").max(0) as u32;
     loop {
         let (src, msg) = sys::receive(M_ANY);
         match msg.mtype {
             M_PM_EXEC => {
+                if src != root {
+                    let mut b = StrBuf::new();
+                    b.push_str("pm: spawn request from ");
+                    b.push_dec32(src);
+                    b.push_str(" denied (not root)");
+                    sys::log(1, b.as_str());
+                    let mut rep = Message::new(M_PM_EXEC_REPLY);
+                    rep.data[0] = (-1i32) as u32;
+                    sys::send(src, &rep);
+                    continue;
+                }
                 // data[1..] = NUL-terminated server name (up to 12 bytes).
                 let mut name = [0u8; 12];
                 for (i, slot) in name.iter_mut().enumerate() {
@@ -56,7 +73,9 @@ pub extern "C" fn server_main(_info: *const BootInfo) -> ! {
                 let name_str = core::str::from_utf8(&name[..name_len]).unwrap_or("?");
 
                 let pid = sys::spawn(name_str);
-                record_child(pid.max(0) as u32, src);
+                if pid > 0 {
+                    record_child(pid as u32, src);
+                }
                 let mut rep = Message::new(M_PM_EXEC_REPLY);
                 rep.data[0] = pid as u32;
                 sys::send(src, &rep);
@@ -64,6 +83,19 @@ pub extern "C" fn server_main(_info: *const BootInfo) -> ! {
             M_PM_EXIT => {
                 let pid = msg.data[0];
                 let parent = parent_of(pid);
+                if src != pid && (parent == 0 || parent != src) {
+                    let mut b = StrBuf::new();
+                    b.push_str("pm: exit request for ");
+                    b.push_dec32(pid);
+                    b.push_str(" from ");
+                    b.push_dec32(src);
+                    b.push_str(" denied");
+                    sys::log(1, b.as_str());
+                    let mut rep = Message::new(M_PM_EXIT_REPLY);
+                    rep.data[0] = (-1i32) as u32;
+                    sys::send(src, &rep);
+                    continue;
+                }
 
                 // Reply to the dying task *before* reaping it: `exit_task`
                 // clears its receive state, so an earlier kill would make the
