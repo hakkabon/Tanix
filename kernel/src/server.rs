@@ -171,6 +171,63 @@ pub fn cap_permits(name: &str, base: usize, size: usize) -> bool {
     })
 }
 
+// ── Interrupt-line capabilities (Phase 22 hardening) ─────────────────────────
+//
+// `wait_irq` / `irq_pending` take an INTID, so without a capability a task
+// could arm and consume any GIC line (including kernel PPIs).  Only the
+// device servers that actually drive an interrupt are granted their
+// machine's SPI windows; the kernel additionally rejects PPIs/SGIs and
+// enforces a single owner per line (see `kernel/src/irq.rs`).
+
+/// A window of user-waitable GIC SPIs granted to one image.
+#[derive(Clone, Copy)]
+pub struct IrqCap {
+    pub first: u32,
+    pub count: u32,
+}
+
+/// QEMU `virt`: the four gpex INTx lines are SPIs 35..38 (hw/arm/virt.c).
+static PCI_INTX_VIRT: [IrqCap; 1] = [IrqCap {
+    first: 35,
+    count: 4,
+}];
+/// QEMU `sbsa-ref`: the four gpex INTx lines are SPIs 40..43.
+static PCI_INTX_SBSA: [IrqCap; 1] = [IrqCap {
+    first: 40,
+    count: 4,
+}];
+/// QEMU `virt`: virtio-mmio transports use SPIs 48..79 (`48 + slot`).
+static VIRTIO_MMIO_VIRT: [IrqCap; 1] = [IrqCap {
+    first: 48,
+    count: 32,
+}];
+static NO_IRQS: [IrqCap; 0] = [];
+
+/// Interrupt windows granted to `name` on the running machine.  `net` and
+/// `fs` discover their PCI INTx line at runtime; `display` owns the
+/// virtio-mmio transport window (absent on `sbsa-ref`).
+pub fn irq_caps_for(name: &str) -> &'static [IrqCap] {
+    let sbsa = crate::arch::aarch64::machine::is_sbsa_ref();
+    match name {
+        "net" | "fs" => {
+            if sbsa {
+                &PCI_INTX_SBSA
+            } else {
+                &PCI_INTX_VIRT
+            }
+        }
+        "display" if !sbsa => &VIRTIO_MMIO_VIRT,
+        _ => &NO_IRQS,
+    }
+}
+
+/// May `name` wait on `intid`?
+pub fn irq_permitted(name: &str, intid: u32) -> bool {
+    irq_caps_for(name)
+        .iter()
+        .any(|c| intid >= c.first && intid - c.first < c.count)
+}
+
 // ── Task authority (Phase 22 hardening) ──────────────────────────────────────
 //
 // Task-control syscalls (`spawn` / `exec` / `exit_task`) are capabilities,

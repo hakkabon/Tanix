@@ -30,14 +30,14 @@ done
 | 6 | `SYS_ALLOC_FRAMES` | `display`, `init`, `libtanix-drv`, `libtanix-sys`, `libtanix-ui`, `mem` | allocation owned by the calling task |
 | 7 | `SYS_FREE_FRAMES` | `libtanix-ui`, `mem` | owner-only; narrower than `ALLOC_FRAMES` — see gaps below |
 | 8 | `SYS_LOG` | 23 server crates | everything with a heartbeat log line |
-| 9 | `SYS_WAIT_IRQ` | `display`, `libtanix-drv` | `net` polls `IRQ_PENDING`; `fs` uses a synchronous blk loop — see gaps below |
+| 9 | `SYS_WAIT_IRQ` | `display`, `libtanix-drv` | line is capability-granted and claimed per task; `net` polls `IRQ_PENDING`; `fs` uses a synchronous blk loop — see gaps below |
 | 10 | `SYS_YIELD` | `can-demo`, `hog`, `libtanix-ui`, `ping`, `shell` | |
 | 11 | `SYS_SHARE_FRAMES` | `libtanix-ui` | owner-only; live target task |
 | 12 | `SYS_UNSHARE_FRAMES` | `libtanix-ui` | owner-only; live target task |
 | 13 | `SYS_SLEEP` | `clock`, `net`, `sec`, `shell` | |
 | 14 | `SYS_EXEC` | `shell` | sole consumer; requires `EXEC` authority |
 | 15 | `SYS_MAP_DEVICE` | `libtanix-drv` | shared driver library, used by `net`/`fs` transitively |
-| 16 | `SYS_IRQ_PENDING` | `net` | see gaps — the `fs` virtio-blk path doesn't poll this |
+| 16 | `SYS_IRQ_PENDING` | `net` | capability-granted, single-owner line; see gaps — the `fs` virtio-blk path doesn't poll this |
 | 17 | `SYS_CACHE_SYNC` | `display`, `libtanix-drv` | shared driver library |
 | 18 | `SYS_SEC_STORAGE_PUT` | `sec` | sbsa-ref only; demo server exclusive |
 | 19 | `SYS_SEC_STORAGE_GET` | `sec` | sbsa-ref only |
@@ -96,6 +96,14 @@ Task-control and frame syscalls are capability-checked in the kernel
   mappings by name.
 - `exit_task` allows self-exit; killing anything else needs `KILL` or
   parenthood. Kernel and idle contexts are never valid targets.
+- `wait_irq` / `irq_pending` are capability-scoped. SGIs and PPIs are
+  kernel-only; each image may only use the SPI windows granted to it
+  (`net`/`fs`: the four PCI INTx lines; `display`: the virtio-mmio
+  transports). The first permitted task to use a line owns it for its
+  lifetime; any other task gets `-13` (`EACCES`). Claims are dropped when
+  the owner dies, so a respawned device server can take its line back,
+  and a task killed inside the wait loop does not consume the pending
+  interrupt.
 - A task killed while another core may still have its page table loaded
   is not reclaimed immediately: it becomes an unreachable zombie and the
   last CPU to switch away from it frees its page tables. `spawn`/`exec`
@@ -140,6 +148,13 @@ Task-control and frame syscalls are capability-checked in the kernel
 - **The secure-service syscalls (18–23)** are intentionally exclusive to
   the `sec` demo server and only meaningful on `sbsa-ref`; on `virt`
   they return `-1` because no EL3 monitor exists.
+- **Shared PCI INTx lines** have a single owning task today (`net` and
+  `fs` are both granted the four INTx lines, but each line admits one
+  claim).  Only one virtio-pci device is attached in the current
+  boot/test setups, so this has not bitten; if two devices swizzle onto
+  the same physical line, the claim table needs shared-owner support.
+  MSI/MSI-X would remove the sharing question entirely and is the
+  natural follow-up for real hardware.
 
 ## Where this is checked
 

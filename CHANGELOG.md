@@ -30,6 +30,13 @@ dates/groupings are best-effort.
   and kill/fault paths clear every wake source (sleep deadline, IRQ wait,
   receive block, stale wakeup record), so a dead task can never be made
   runnable again after its page tables are freed.
+- Restricted `wait_irq` / `irq_pending` to registered, owned lines:
+  SGIs and PPIs are kernel-only, each image only gets the SPI windows for
+  the device it drives (`net`/`fs`: PCI INTx; `display`: virtio-mmio),
+  and a line has one owning task at a time.  Claims are dropped when the
+  owner dies, so a respawned server can re-arm its line, and a waiter
+  killed inside the kernel wait loop leaves the pending bit for the next
+  owner instead of consuming it.
 - Hardened the syscall boundary: every EL0 buffer is validated
   page-by-page (EL0 access, write permission, Normal memory), read and
   write copies go through translated physical addresses, and the complete

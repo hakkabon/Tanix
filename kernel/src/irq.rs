@@ -5,8 +5,9 @@
 //! pending bitmap; the `SYS_WAIT_IRQ` syscall parks the calling task until
 //! its IRQ's bit is set (polling the bit with interrupts unmasked).
 //!
-//! The bitmap covers PPIs + the virtio-mmio SPI window (SPIs 48..79); the
-//! wait loop treats any recorded IRQ as "serviced and pending".
+//! The bitmap covers the user-waitable SPI window (PCI INTx 35..43,
+//! virtio-mmio SPIs 48..79) and the PPIs below it; the `SYS_WAIT_IRQ` wait
+//! loop treats any recorded IRQ as "serviced and pending".
 //!
 //! Phase 12 (SMP): the bits are atomics — device SPIs are routed to CPU 0
 //! only, but a `SYS_WAIT_IRQ` waiter may be parked in `wfi` on any core,
@@ -17,10 +18,80 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
-/// PPI 16..31 + virtio SPIs 48..79 — anything the syscall may wait on.
+use crate::sync::SpinLock;
+
+/// Pending-bitmap size: covers the user-waitable SPI windows plus the PPIs
+/// below them.  User syscalls are further restricted to SPIs 32..IRQ_MAX.
 pub const IRQ_MAX: usize = 96;
 
 static PENDING: [AtomicBool; IRQ_MAX] = [const { AtomicBool::new(false) }; IRQ_MAX];
+
+// ── Line ownership ───────────────────────────────────────────────────────────
+//
+// User IRQ syscalls are capabilities, not ambient rights: a task may only
+// claim a line granted by its image's `server::irq_caps_for` entry, and a
+// line has at most one owning task at a time.  Claims last for the task's
+// lifetime (a device server keeps its line across sleeps/polls) and are
+// dropped when it dies.  The lock is separate from `SCHED_LOCK` because
+// `wait_irq` runs with interrupts unmasked and without the scheduler lock.
+
+struct IrqOwners([u32; IRQ_MAX]);
+
+static OWNER_LOCK: SpinLock = SpinLock::new();
+static mut OWNERS: IrqOwners = IrqOwners([0; IRQ_MAX]);
+
+/// Claim `intid` for `owner`.  Returns `false` when another live task
+/// already owns it; re-claiming your own line succeeds.
+pub fn claim(intid: u32, owner: u32) -> bool {
+    if intid as usize >= IRQ_MAX || owner == 0 {
+        return false;
+    }
+    OWNER_LOCK.lock();
+    let owners = unsafe { &mut *core::ptr::addr_of_mut!(OWNERS) };
+    let slot = &mut owners.0[intid as usize];
+    let ok = *slot == 0 || *slot == owner;
+    if ok {
+        *slot = owner;
+    }
+    OWNER_LOCK.unlock();
+    ok
+}
+
+/// Drop every line claimed by a dead task so its replacement can take over.
+pub fn release_owner(owner: u32) {
+    if owner == 0 {
+        return;
+    }
+    OWNER_LOCK.lock();
+    let owners = unsafe { &mut *core::ptr::addr_of_mut!(OWNERS) };
+    let mut dropped = 0usize;
+    for slot in owners.0.iter_mut() {
+        if *slot == owner {
+            *slot = 0;
+            dropped += 1;
+        }
+    }
+    OWNER_LOCK.unlock();
+    if dropped != 0 {
+        log::debug!(
+            "irq: dropped {} line claim(s) for dead task {}",
+            dropped,
+            owner
+        );
+    }
+}
+
+/// Current owner of `intid` (`0` = unclaimed) — diagnostics.
+pub fn owner(intid: u32) -> u32 {
+    if intid as usize >= IRQ_MAX {
+        return 0;
+    }
+    OWNER_LOCK.lock();
+    let owners = unsafe { &*core::ptr::addr_of!(OWNERS) };
+    let owner = owners.0[intid as usize];
+    OWNER_LOCK.unlock();
+    owner
+}
 
 /// Record a delivered interrupt (called from `irq_handler`).
 pub fn note_pending(intid: u32) {

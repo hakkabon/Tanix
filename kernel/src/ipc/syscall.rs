@@ -936,9 +936,45 @@ unsafe fn sys_unshare_frames(base: u64, pages: u32, task: u32) -> i32 {
 
 // ── IRQ syscalls (Phase 7) ────────────────────────────────────────────────────
 
+/// Validate that the calling task may use `irq`, then claim it.
+///
+/// SGIs and PPIs (INTID < 32) are kernel-only — the timer PPI must never be
+/// consumable from EL0.  User lines are SPIs backed by the calling image's
+/// explicit interrupt capability (`server::irq_caps_for`), and each line has
+/// exactly one owning task for its lifetime.
+unsafe fn claim_user_irq(irq: u32) -> Result<(), i32> {
+    if !(32..crate::irq::IRQ_MAX as u32).contains(&irq) {
+        return Err(-10); // invalid or kernel-only INTID
+    }
+    let name = crate::sched::task::current_name();
+    if !crate::server::irq_permitted(name, irq) {
+        log::warn!(
+            "irq: task '{}' denied INTID {} (no interrupt capability)",
+            name,
+            irq
+        );
+        return Err(EACCES);
+    }
+    let me = crate::sched::task::current_id().0;
+    if !crate::irq::claim(irq, me) {
+        log::warn!(
+            "irq: task '{}' denied INTID {} (owned by task {})",
+            name,
+            irq,
+            crate::irq::owner(irq)
+        );
+        return Err(EACCES);
+    }
+    Ok(())
+}
+
 /// `wait_irq(irq) -> 0`.  Blocks the calling task until the device
 /// interrupt `irq` has been delivered; the interrupt is enabled in the GIC
 /// lazily on the first wait.
+///
+/// Capability: only SPIs granted to the calling image may be used, and the
+/// first caller claims the line (see [`claim_user_irq`]); other tasks get
+/// `-13` (`EACCES`), kernel-only INTIDs get `-10`.
 ///
 /// Implementation notes:
 ///   • The caller is parked in a *kernel* wait loop.  IRQs are masked
@@ -950,6 +986,9 @@ unsafe fn sys_unshare_frames(base: u64, pages: u32, task: u32) -> i32 {
 ///     consistent.
 ///   • An IRQ that arrived *before* the wait is recorded by the handler and
 ///     returns immediately (test-and-clear first).
+///   • If the task is killed while parked, the loop observes the Zombie
+///     state, leaves the pending bit for the line's next owner, and
+///     returns `-3`; the scheduler retires the zombie at the next tick.
 ///
 /// Phase 11 (SMP): this syscall runs *without* `SCHED_LOCK` — the wait
 /// loop needs IRQs unmasked, and holding the scheduler lock there would
@@ -962,9 +1001,8 @@ unsafe fn sys_wait_irq(irq: u32) -> i32 {
     let sched = crate::sched::task::scheduler();
     let my_idx = crate::smp::current_idx();
 
-    // PPIs 16..31, SPIs 32..1019 — anything the GIC can deliver.
-    if !(16..=1019).contains(&irq) {
-        return -10; // invalid IRQ
+    if let Err(e) = claim_user_irq(irq) {
+        return e;
     }
     crate::arch::aarch64::gic::enable_irq(irq);
 
@@ -986,7 +1024,20 @@ unsafe fn sys_wait_irq(irq: u32) -> i32 {
     // level is high but `irq_handler` disabled the SPI, so no wake ever
     // comes again.
     core::arch::asm!("msr daifclr, #2", options(nomem, nostack)); // clear I
+    let mut killed = false;
     loop {
+        // A kill marks the task Zombie (possibly before it recorded
+        // `irq_wait`, so check the state, not the field).  Do not consume
+        // the pending bit on behalf of a dead owner — leave it for the
+        // replacement task, which may already have re-claimed the line.
+        if sched
+            .task_at(my_idx)
+            .map(|t| t.state == TaskState::Zombie)
+            .unwrap_or(true)
+        {
+            killed = true;
+            break;
+        }
         if crate::irq::pending(irq) {
             break;
         }
@@ -995,6 +1046,9 @@ unsafe fn sys_wait_irq(irq: u32) -> i32 {
     core::arch::asm!("msr daifset, #2", options(nomem, nostack)); // set I
     let t = sched.task_at_mut(my_idx).unwrap();
     t.irq_wait = None;
+    if killed {
+        return -3;
+    }
     crate::irq::clear_pending(irq);
     0
 }
@@ -1052,9 +1106,13 @@ unsafe fn sys_attest(out: u64, nonce: u64) -> i64 {
 /// delivered since the last call, without sleeping.  Lets a server run an
 /// event loop with its own timing (the net server polls the virtio-pci
 /// INTx line at its own cadence while SYS_SLEEP drives the ping timer).
+///
+/// The same capability and single-owner rules as `wait_irq` apply;
+/// unpermitted or already-owned lines return `-13`, kernel-only INTIDs
+/// `-10`.
 unsafe fn sys_irq_pending(irq: u32) -> i32 {
-    if !(16..=1019).contains(&irq) {
-        return -10; // invalid IRQ
+    if let Err(e) = claim_user_irq(irq) {
+        return e;
     }
     crate::arch::aarch64::gic::enable_irq(irq);
     if crate::irq::take_pending(irq) {

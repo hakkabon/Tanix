@@ -298,10 +298,14 @@ pub fn log(level: u32, msg: &str) {
 
 /// `wait_irq(irq)` — Phase 7.  Blocks until the device interrupt `irq` has
 /// been delivered; the kernel enables it in the GIC on the first wait.
-/// Returns `0` on success (negative = invalid IRQ).
+/// Returns `0` on success, `-10` for a kernel-only or invalid INTID, and
+/// `-13` when the line is not granted to this image or is owned by
+/// another task.
 ///
-/// Intended for virtio-mmio devices: `irq = 48 + slot` (see the display
-/// server's virtio driver).
+/// Only SPIs granted to the image may be used: `net`/`fs` may use the
+/// PCI INTx lines (SPIs 35..38 on `virt`, 40..43 on `sbsa-ref`) and
+/// `display` the virtio-mmio transports (SPIs 48..79, `48 + slot`).
+/// The first permitted task to use a line owns it until it exits.
 pub fn wait_irq(irq: u32) -> i32 {
     unsafe { raw_syscall(SYS_WAIT_IRQ, irq as u64, 0, 0) as i32 }
 }
@@ -310,6 +314,9 @@ pub fn wait_irq(irq: u32) -> i32 {
 /// interrupt (like `wait_irq`) and returns whether it has been delivered
 /// since the last call, without sleeping.  For event-loop servers that
 /// keep their own timing (the net server's virtio-pci INTx line).
+///
+/// Same capability and single-owner rules as `wait_irq`: `-10` for a
+/// kernel-only/invalid INTID, `-13` for an unpermitted or busy line.
 pub fn irq_pending(irq: u32) -> i32 {
     unsafe { raw_syscall(SYS_IRQ_PENDING, irq as u64, 0, 0) as i32 }
 }

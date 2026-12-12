@@ -1346,6 +1346,9 @@ pub unsafe fn kill_task_locked(id: TaskId) -> bool {
     // The victim can no longer free its own frames; forget the ownership
     // records without recycling the frames (peers may still map them).
     crate::mem::frame::release_owner(id.0);
+    // The replacement instance must be able to claim the device line; a
+    // zombie waiter ignores the pending bit and never consumes it.
+    crate::irq::release_owner(id.0);
     true
 }
 
@@ -1365,6 +1368,7 @@ pub fn exit_current() -> ! {
         sched.set_state(idx, TaskState::Zombie);
         log::debug!("task {:?} '{}' exited", me, sched.current_name());
         crate::mem::frame::release_owner(me.0);
+        crate::irq::release_owner(me.0);
         // Switch to the next runnable task; nothing must return here.  The
         // exiting task's own TTBR0 bit is cleared (and its page tables
         // freed) by this CPU's next scheduling entry.
