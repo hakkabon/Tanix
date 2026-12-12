@@ -279,12 +279,14 @@ impl Hypervisor for BareMetalBackend {
             vm_rec.running = true;
             vm_rec.in_guest = true;
             ACTIVE_VM = Some(vm);
+            ACTIVE_RANGES = Some(GuestRanges::for_vm(vm_rec));
             ACTIVE_CPU = crate::smp::cpu_index();
             let uart = crate::arch::aarch64::machine().uart_base as u64;
             enter_guest(&mut vm_rec.kernel_ctx, &mut vm_rec.guest_ctx, boot, uart);
             vm_rec.in_guest = false;
             vm_rec.running = false;
             ACTIVE_VM = None;
+            ACTIVE_RANGES = None;
         }
 
         // Distinguish the two exit reasons for the co-tenant scheduler.
@@ -419,6 +421,64 @@ const SPSR_GUEST: u64 = 0x345;
 
 /// The tenant whose vCPU is currently executing (None when no guest runs).
 static mut ACTIVE_VM: Option<VmHandle> = None;
+
+/// Memory windows of the active guest, snapshotted at vCPU entry.  Kept
+/// separate from `ACTIVE_VM`/`BARE` so a service call can validate guest
+/// buffers without borrowing the backend while `vcpu_run`'s `&mut self`
+/// is suspended inside the cooperative switch.
+static mut ACTIVE_RANGES: Option<GuestRanges> = None;
+
+/// Address windows that belong to the guest currently running on this CPU.
+#[derive(Clone, Copy)]
+pub struct GuestRanges {
+    ram_start: usize,
+    ram_end: usize,
+    /// `(start, end)` of the region shared with this VM via boot arg x4.
+    shmem: Option<(usize, usize)>,
+}
+
+impl GuestRanges {
+    /// Snapshot a VM's windows from its record.
+    fn for_vm(vm: &VmRecord) -> Self {
+        let shmem = {
+            let base = vm.boot[0] as usize;
+            if base == 0 {
+                None
+            } else {
+                unsafe { crate::vm::shmem::region_at(base) }
+                    .and_then(|r| r.phys.checked_add(r.size).map(|end| (r.phys, end)))
+            }
+        };
+        Self {
+            ram_start: vm.ram_base,
+            ram_end: vm.ram_base.saturating_add(vm.ram_size),
+            shmem,
+        }
+    }
+
+    /// True when `[addr, addr+len)` lies entirely in one of the windows.
+    pub fn contains(&self, addr: u64, len: usize) -> bool {
+        if addr == 0 || len == 0 {
+            return false;
+        }
+        let Ok(start) = usize::try_from(addr) else {
+            return false;
+        };
+        let Some(end) = start.checked_add(len) else {
+            return false;
+        };
+        if start >= self.ram_start && end <= self.ram_end {
+            return true;
+        }
+        matches!(self.shmem, Some((s, e)) if start >= s && end <= e)
+    }
+}
+
+/// Windows of the guest whose vCPU is executing right now.  `None` when
+/// the caller is not guest code (so no guest buffer is valid).
+pub fn active_guest_ranges() -> Option<GuestRanges> {
+    unsafe { core::ptr::read(core::ptr::addr_of!(ACTIVE_RANGES)) }
+}
 
 /// The CPU currently executing a guest vCPU (only CPU 0 hosts tenants, but
 /// secondaries' ticks must not preempt what they are not running).

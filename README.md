@@ -197,6 +197,15 @@ it stopped. The current guest is `rtos-guest`, a Zephyr-modelled RTOS
 with `k_thread`/`k_sem`/`k_msgq`/`k_sleep`/`k_timer` primitives and its
 own cooperative scheduler inside each time slice.
 
+The VMM-service ABI (`vmm_service` on the EL1 assist path, `EC_HVC64` on
+the trap path) treats guest arguments as untrusted even though this
+backend shares one address space: `msgq_send`/`msgq_recv` buffers must
+lie entirely inside the calling VM's RAM or the shared-memory region it
+was booted with, and the kernel rejects null, wrapping, empty and
+out-of-range ranges before constructing a slice. That keeps a service
+call from aliasing kernel data or device MMIO; it is an ABI guard, not a
+substitute for the stage-2 isolation described above.
+
 ---
 
 ## Syscall surface

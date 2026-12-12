@@ -37,6 +37,13 @@ dates/groupings are best-effort.
   owner dies, so a respawned server can re-arm its line, and a waiter
   killed inside the kernel wait loop leaves the pending bit for the next
   owner instead of consuming it.
+- Validated guest-supplied buffers on the HVC/VMM-service path: a
+  message-queue pointer must lie entirely inside the calling VM's own
+  RAM or the shared-memory region it was booted with.  `msgq_send` /
+  `msgq_recv` reject null, empty, wrapping, out-of-range and oversize
+  ranges with `ERR` instead of constructing a slice over arbitrary
+  kernel or device memory; the guest's role and memory bounds come from
+  the active vCPU record, not from the guest's arguments.
 - Hardened the syscall boundary: every EL0 buffer is validated
   page-by-page (EL0 access, write permission, Normal memory), read and
   write copies go through translated physical addresses, and the complete

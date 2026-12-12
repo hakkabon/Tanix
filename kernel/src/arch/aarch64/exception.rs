@@ -255,10 +255,13 @@ pub extern "C" fn sync_handler(esr: u64, elr: u64, _far: u64, sp: u64) {
 
             // Dispatch through the VMM service handler.
             // get_backend() returns the same singleton instance as
-            // detect_backend().
+            // detect_backend().  Snapshot the calling VM's memory windows
+            // before borrowing the backend: the service dispatcher must not
+            // dereference a guest-supplied x2 unless it lies in them.
+            let guest = crate::hypervisor::backend::active_guest_ranges();
             let ret = {
                 let hv = crate::hypervisor::get_backend();
-                crate::hypervisor::doorbell::handle_hvc(args, hv)
+                crate::hypervisor::doorbell::handle_hvc(args, hv, guest)
             };
 
             // Write the return value into the guest's x0 slot.

@@ -15,6 +15,13 @@
 //!
 //! The function set mirrors Gunyah objects: doorbell send/query plus
 //! message-queue send/recv (Gunyah `MSGQ_SEND`/`MSGQ_RECV`).
+//!
+//! Guest buffers: x2/x3 on the message-queue calls describe memory the
+//! kernel will read from or write to.  The bare-metal assist identity-maps
+//! guest RAM, so before constructing a slice the dispatcher checks the
+//! range against the calling VM's own RAM and shared-memory region
+//! (`backend::GuestRanges`, snapshotted at vCPU entry) — a guest cannot
+//! point a service call at kernel data or device MMIO.
 
 use super::{Hypervisor, HvError, MsgqHandle, MSGQ_MAX_MSG_SIZE};
 
@@ -191,8 +198,19 @@ pub mod tanix_hvc {
 }
 
 /// Dispatch one VMM service call.  `args` are the guest's x0..x3 (func id
-/// in `args[0]`); returns the value to place in x0.
-pub fn handle_hvc(args: [u64; 4], hv: &mut dyn Hypervisor) -> u64 {
+/// in `args[0]`); `guest` is the calling VM's memory windows, snapshotted
+/// at vCPU entry (`None` when the caller is not guest code); returns the
+/// value to place in x0.
+pub fn handle_hvc(
+    args: [u64; 4],
+    hv: &mut dyn Hypervisor,
+    guest: Option<super::backend::GuestRanges>,
+) -> u64 {
+    /// True when `guest` may hand the kernel `[addr, addr+len)`.
+    fn guest_range_ok(guest: Option<super::backend::GuestRanges>, addr: u64, len: usize) -> bool {
+        guest.map(|g| g.contains(addr, len)).unwrap_or(false)
+    }
+
     let func = args[0];
     match func {
         tanix_hvc::DOORBELL_SEND => {
@@ -211,9 +229,29 @@ pub fn handle_hvc(args: [u64; 4], hv: &mut dyn Hypervisor) -> u64 {
 
         tanix_hvc::MSGQ_SEND => {
             let mq = MsgqHandle(args[1] as u32);
-            let size = (args[3] as usize).min(MSGQ_MAX_MSG_SIZE);
-            // The guest shares the kernel's address space (EL1 assist) or
-            // has the buffer mapped in (lower-EL case) — plain deref.
+            let size = args[3] as usize;
+            // Message-queue payloads are fixed-size; reject an oversize or
+            // empty send instead of silently truncating it.
+            if size == 0 || size > MSGQ_MAX_MSG_SIZE {
+                log::warn!(
+                    "HVC msgq_send({:?}): rejected size {} (max {})",
+                    mq,
+                    size,
+                    MSGQ_MAX_MSG_SIZE
+                );
+                return tanix_hvc::ERR;
+            }
+            // The guest's x2 is untrusted: only memory belonging to the
+            // calling VM may be read.
+            if !guest_range_ok(guest, args[2], size) {
+                log::warn!(
+                    "HVC msgq_send({:?}): rejected guest buffer {:#x}+{} (outside calling VM)",
+                    mq,
+                    args[2],
+                    size
+                );
+                return tanix_hvc::ERR;
+            }
             let msg = unsafe { core::slice::from_raw_parts(args[2] as *const u8, size) };
             match hv.msgq_send(mq, msg) {
                 Ok(_ready) => {
@@ -229,7 +267,18 @@ pub fn handle_hvc(args: [u64; 4], hv: &mut dyn Hypervisor) -> u64 {
 
         tanix_hvc::MSGQ_RECV => {
             let mq = MsgqHandle(args[1] as u32);
+            // The queue never writes more than one maximum-size message;
+            // validating the clamped capacity is enough.
             let cap = (args[3] as usize).min(MSGQ_MAX_MSG_SIZE);
+            if cap == 0 || !guest_range_ok(guest, args[2], cap) {
+                log::warn!(
+                    "HVC msgq_recv({:?}): rejected guest buffer {:#x}+{} (outside calling VM)",
+                    mq,
+                    args[2],
+                    cap
+                );
+                return tanix_hvc::ERR;
+            }
             let buf = unsafe { core::slice::from_raw_parts_mut(args[2] as *mut u8, cap) };
             match hv.msgq_recv(mq, buf) {
                 Ok((n, _ready)) => {
@@ -257,6 +306,7 @@ pub fn handle_hvc(args: [u64; 4], hv: &mut dyn Hypervisor) -> u64 {
 /// HVC trap path, so the guest ABI is identical on every backend.
 #[no_mangle]
 pub extern "C" fn vmm_service(arg0: u64, arg1: u64, arg2: u64, arg3: u64) -> u64 {
+    let guest = crate::hypervisor::backend::active_guest_ranges();
     let hv = crate::hypervisor::get_backend();
-    handle_hvc([arg0, arg1, arg2, arg3], hv)
+    handle_hvc([arg0, arg1, arg2, arg3], hv, guest)
 }

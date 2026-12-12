@@ -67,6 +67,15 @@ impl ShmemTable {
             .filter_map(|s| s.as_ref())
             .find(|r| r.handle == handle)
     }
+
+    /// Find the region starting at physical address `phys` (the guest's
+    /// boot argument `x4` carries the base, not the handle).
+    pub fn at(&self, phys: PhysAddr) -> Option<&ShmemRegion> {
+        self.regions
+            .iter()
+            .filter_map(|s| s.as_ref())
+            .find(|r| r.phys == phys)
+    }
 }
 
 static mut SHMEM_TABLE: ShmemTable = ShmemTable::new();
@@ -82,6 +91,11 @@ pub unsafe fn alloc_shmem(
 /// Return the region descriptor for the given handle.
 pub unsafe fn region_for(handle: ShmemHandle) -> Option<&'static ShmemRegion> {
     (*core::ptr::addr_of!(SHMEM_TABLE)).find(handle)
+}
+
+/// Return the region starting at physical address `phys`, if any.
+pub unsafe fn region_at(phys: PhysAddr) -> Option<&'static ShmemRegion> {
+    (*core::ptr::addr_of!(SHMEM_TABLE)).at(phys)
 }
 
 // ── Simple ring-buffer layout (foundation for Phase 3 VirtIO) ────────────────
