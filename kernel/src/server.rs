@@ -370,6 +370,18 @@ pub fn spawn_by_name_as_locked(name: &str, parent: TaskId, authority: u8) -> Res
         log::warn!("server: refusing duplicate live image '{}'", name);
         return Err(-17); // EEXIST
     }
+    // A previous instance may have been killed while it was running on
+    // another CPU.  It is a zombie and will never run again, but until that
+    // CPU switches away its TTBR0 still maps the region and its kernel
+    // stack may still be in use — zeroing/reloading the fixed image region
+    // now would corrupt the kernel under it (and free a page table in use).
+    if !crate::sched::task::image_region_quiesced(name) {
+        log::warn!(
+            "server: image '{}' still mapped on another CPU — refusing to reload",
+            name
+        );
+        return Err(-16); // EBUSY
+    }
     let bin = SERVER_BINS
         .iter()
         .find(|(n, _)| *n == name)

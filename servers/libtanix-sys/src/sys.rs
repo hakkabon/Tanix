@@ -102,7 +102,8 @@ pub fn receive(filter: i32) -> (u32, Message) {
 }
 
 /// `spawn(name)` — start a registered server.  Returns its task id or
-/// -errno (`-1` without `SPAWN` authority, `-17` if the image is live).
+/// -errno (`-1` without `SPAWN` authority, `-17` if the image is live,
+/// `-16` if a previous instance is still mapped on another CPU — retry).
 /// The child is parented to the caller and can never receive more
 /// task-control authority than the caller holds.
 pub fn spawn(name: &str) -> i32 {
@@ -176,6 +177,8 @@ pub fn sleep(ms: u32) -> i32 {
 /// task id, or a negative error.  Requires `EXEC` authority; a live
 /// instance may only be retired by its parent or a task with `KILL`
 /// authority, and MMIO-owning device images also require `SPAWN`.
+/// `-16` (`EBUSY`) means a previous instance is still mapped on another
+/// CPU; retry after it has switched out.
 pub fn exec(name: &str) -> i32 {
     let mut buf = [0u8; 16];
     let n = name.len().min(buf.len() - 1);

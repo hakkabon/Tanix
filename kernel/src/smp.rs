@@ -35,6 +35,9 @@ pub struct SecondaryStacks([u8; SECONDARY_STACK_SIZE * (MAX_CPUS - 1)]);
 pub static mut SECONDARY_STACKS: SecondaryStacks =
     SecondaryStacks([0u8; SECONDARY_STACK_SIZE * (MAX_CPUS - 1)]);
 
+/// "No switch in flight" marker for [`PerCpu::switch_from`].
+pub const NO_SLOT: usize = usize::MAX;
+
 /// Per-CPU runtime state.
 pub struct PerCpu {
     /// Scheduler slot this CPU is currently executing (0 = boot context
@@ -43,6 +46,18 @@ pub struct PerCpu {
     /// Written only by the owning CPU (Phase 12: plain, not atomic —
     /// other cores never read it).
     pub current: usize,
+    /// Scheduler slot this CPU was executing when it entered the most
+    /// recent `context_switch*`, or [`NO_SLOT`].
+    ///
+    /// Set immediately before the switch stub releases `SCHED_LOCK` and
+    /// cleared at this CPU's next scheduler entry — by then the stub has
+    /// reloaded `TTBR0_EL1`, so the recorded task's page table is provably
+    /// no longer installed here.  This is what lets `kill_task_locked`
+    /// defer freeing a task's tables until every CPU that ever ran it has
+    /// left it (see `task::switch_unlock` / `task::reap_previous_switch`).
+    ///
+    /// Written and read only by the owning CPU, always under `SCHED_LOCK`.
+    pub switch_from: usize,
     /// Brought up via PSCI CPU_ON.
     ///
     /// Phase 12: atomic — `set_online` runs on CPU 0 while the poke paths
@@ -52,10 +67,26 @@ pub struct PerCpu {
 
 /// Indexed by `cpu_index()`.
 pub static mut CPUS: [PerCpu; MAX_CPUS] = [
-    PerCpu { current: 0, online: core::sync::atomic::AtomicBool::new(false) },
-    PerCpu { current: 0, online: core::sync::atomic::AtomicBool::new(false) },
-    PerCpu { current: 0, online: core::sync::atomic::AtomicBool::new(false) },
-    PerCpu { current: 0, online: core::sync::atomic::AtomicBool::new(false) },
+    PerCpu {
+        current: 0,
+        switch_from: NO_SLOT,
+        online: core::sync::atomic::AtomicBool::new(false),
+    },
+    PerCpu {
+        current: 0,
+        switch_from: NO_SLOT,
+        online: core::sync::atomic::AtomicBool::new(false),
+    },
+    PerCpu {
+        current: 0,
+        switch_from: NO_SLOT,
+        online: core::sync::atomic::AtomicBool::new(false),
+    },
+    PerCpu {
+        current: 0,
+        switch_from: NO_SLOT,
+        online: core::sync::atomic::AtomicBool::new(false),
+    },
 ];
 
 /// Index of the CPU currently executing this code (MPIDR Aff0).
@@ -81,6 +112,23 @@ pub fn current_idx() -> usize {
 #[inline]
 pub fn set_current(idx: usize) {
     current_cpu_mut().current = idx;
+}
+
+/// Record the slot whose page table this CPU is leaving for the switch that
+/// is about to release `SCHED_LOCK`.  Caller holds `SCHED_LOCK`.
+#[inline]
+pub fn set_switch_from(idx: usize) {
+    current_cpu_mut().switch_from = idx;
+}
+
+/// Take (and clear) this CPU's outgoing-switch record.  Returns
+/// [`NO_SLOT`] when no switch is in flight.  Caller holds `SCHED_LOCK`.
+#[inline]
+pub fn take_switch_from() -> usize {
+    let cpu = current_cpu_mut();
+    let idx = cpu.switch_from;
+    cpu.switch_from = NO_SLOT;
+    idx
 }
 
 pub fn set_online(cpu: usize) {
@@ -163,7 +211,9 @@ pub fn bring_up() {
         } else {
             log::warn!(
                 "smp: CPU {} not available ({} — run QEMU with -smp {}?)",
-                cpu, ret, MAX_CPUS
+                cpu,
+                ret,
+                MAX_CPUS
             );
         }
     }

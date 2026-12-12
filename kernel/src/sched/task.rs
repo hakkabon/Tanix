@@ -186,6 +186,15 @@ pub struct Task {
     /// kernel contexts and the Phase-3 guest share the kernel's address
     /// space).  Used to map alloc'd frames into EL0-accessible memory.
     pub ttbr0: u64,
+    /// Bitmask of CPUs that may still have `ttbr0` installed (or have it
+    /// in flight in `context_switch`).  A CPU sets its bit when it switches
+    /// *to* the task and clears it at its next scheduler entry after
+    /// switching away; see `switch_unlock` / `reap_previous_switch`.
+    ///
+    /// `kill_task_locked` frees a victim's page tables only when this is
+    /// zero; otherwise the last CPU to clear a bit frees them.  All
+    /// accesses happen under `SCHED_LOCK`.
+    pub ttbr_cpus: u8,
     /// Scheduling priority — 0 is highest, 255 is lowest (Phase 7).
     pub priority: u8,
     /// CPU affinity (Phase 11): `None` = any core may run this task;
@@ -245,6 +254,7 @@ impl Task {
             ctx: Context::zeroed(),
             name: *b"idle\0\0\0\0\0\0\0\0\0\0\0\0",
             ttbr0: 0,
+            ttbr_cpus: 0,
             priority: super::PRIO_IDLE,
             cpu_affinity: Some(0), // slot 0 = CPU 0's boot context only
             parent: TaskId(0),
@@ -277,6 +287,7 @@ impl Task {
             ctx: Context::new(entry, stack_top),
             name: name_buf,
             ttbr0: 0,
+            ttbr_cpus: 0,
             priority: super::PRIO_NORMAL,
             cpu_affinity: None,
             parent: TaskId(0),
@@ -801,6 +812,24 @@ pub fn find_live_task(name: &str) -> Option<TaskId> {
     }
 }
 
+/// True when no task named `name` (live *or* zombie) still has its page
+/// table installed on a CPU.
+///
+/// Server images link at one fixed address and share one private region, so
+/// a new instance may only zero/reload that region once every older
+/// instance has left the CPU — including a zombie killed on another core
+/// that has not reached its next scheduling point yet.  Valid while
+/// `SCHED_LOCK` is held.
+pub fn image_region_quiesced(name: &str) -> bool {
+    unsafe {
+        (*core::ptr::addr_of!(SCHEDULER))
+            .tasks
+            .iter()
+            .flatten()
+            .all(|t| t.name_str() != name || t.ttbr_cpus == 0)
+    }
+}
+
 /// Image bounds `(image_base, image_end)` of the currently running task —
 /// Phase 17 `SYS_ATTEST` support.  Valid while `SCHED_LOCK` is held (the
 /// syscall path); `(0, 0)` for kernel contexts and tasks without recorded
@@ -979,13 +1008,72 @@ unsafe fn switch_best(strict: bool) -> bool {
         sched.priority_and_name(next).map(|(_, n)| n).unwrap_or("?"),
         next_prio,
     );
-    let from = sched.ctx_ptr(cur);
-    let to = sched.ctx_ptr(next);
     sched.set_state(cur, TaskState::Ready);
     sched.set_state(next, TaskState::Running);
     crate::smp::set_current(next);
-    context_switch_unlock(sched_lock(), from, to);
+    switch_unlock(sched_lock(), cur, next);
     true
+}
+
+// ── Page-table lifetime across context switches ─────────────────────────────
+
+/// Mark this CPU as a user of `to`'s page table, remember the outgoing slot
+/// for post-switch reclamation, then perform the lock-releasing switch.
+///
+/// The incoming bit must be set *before* the lock is released: a killer on
+/// another CPU then sees the table as still in use and defers reclamation,
+/// even if this CPU has not reached its `msr TTBR0_EL1` yet.
+///
+/// # Safety
+/// `SCHED_LOCK` must be held, `to` must already be `Running` with
+/// `smp::set_current(to)` done, and `from`/`to` must be valid slots.
+pub(crate) unsafe fn switch_unlock(lock: *const SpinLock, from: usize, to: usize) {
+    let sched = &mut *core::ptr::addr_of_mut!(SCHEDULER);
+    let bit = 1u8 << crate::smp::cpu_index();
+    if let Some(t) = sched.tasks[to].as_mut() {
+        t.ttbr_cpus |= bit;
+    }
+    crate::smp::set_switch_from(from);
+    context_switch_unlock(lock, sched.ctx_ptr(from), sched.ctx_ptr(to));
+}
+
+/// Drop this CPU's page-table reference to the task it switched away from
+/// and reclaim the tables if this was the last reference to a dead task.
+///
+/// Must run under `SCHED_LOCK` at every scheduler entry, before the next
+/// `switch_unlock` overwrites the per-CPU record.  It is safe here because
+/// the record was written only immediately before `context_switch_unlock`
+/// released the lock, so any later scheduler entry executes after the stub
+/// reloaded `TTBR0_EL1`: the old table is no longer installed on this CPU.
+unsafe fn reap_previous_switch(sched: &mut Scheduler) {
+    let prev = crate::smp::take_switch_from();
+    if prev == crate::smp::NO_SLOT {
+        return;
+    }
+    let bit = 1u8 << crate::smp::cpu_index();
+    let Some(t) = sched.tasks.get_mut(prev).and_then(|s| s.as_mut()) else {
+        return;
+    };
+    t.ttbr_cpus &= !bit;
+    if t.ttbr_cpus == 0 && t.state == TaskState::Zombie && t.ttbr0 != 0 {
+        let root = t.ttbr0;
+        t.ttbr0 = 0;
+        log::debug!(
+            "task {:?} '{}': reclaiming page tables after last CPU left",
+            t.id,
+            t.name_str()
+        );
+        crate::mem::page_table::free_task_tables(root as usize);
+    }
+}
+
+/// [`reap_previous_switch`] for callers that do not already hold a
+/// `&mut Scheduler` (syscall dispatcher, EL0 fault handler).
+///
+/// # Safety
+/// `SCHED_LOCK` must be held.
+pub(crate) unsafe fn reap_previous_switch_locked() {
+    reap_previous_switch(&mut *core::ptr::addr_of_mut!(SCHEDULER));
 }
 
 /// Wake every task whose `SYS_SLEEP` deadline has passed.  Returns whether
@@ -1007,7 +1095,7 @@ pub unsafe fn wake_sleepers() -> bool {
     let mut woke = false;
     for idx in 1..sched.tasks.len() {
         if let Some(t) = sched.task_at_mut(idx) {
-            if t.sleep_deadline != 0 && t.sleep_deadline <= now {
+            if t.state != TaskState::Zombie && t.sleep_deadline != 0 && t.sleep_deadline <= now {
                 t.sleep_deadline = 0;
                 t.state = TaskState::Ready;
                 woke = true;
@@ -1046,27 +1134,27 @@ pub unsafe fn tick_preempt(from_el0: bool) {
     let lock = sched_lock();
     lock.lock();
     let sched = &mut *core::ptr::addr_of_mut!(SCHEDULER);
+    reap_previous_switch(sched);
     let cpu = crate::smp::cpu_index();
     let cur = crate::smp::current_idx();
     let idle = crate::smp::idle_slot(cpu);
     let woke = wake_sleepers();
 
-    // Reap a task that was killed while running (e.g. parked in the
-    // SYS_WAIT_IRQ wait loop): the killer only marks it Zombie — the
-    // victim's own core must switch away from it at its next scheduling
-    // point, and the tick is that point even inside the kernel.
+    // A task killed while running (e.g. parked in the SYS_WAIT_IRQ wait
+    // loop, or executing at EL0 on another core) only gets its state set
+    // to Zombie by the killer; this CPU must switch away from it at its
+    // next scheduling point — even if the only alternative is the idle
+    // slot (otherwise the zombie would keep running forever).
     let cur_zombie = sched.tasks[cur]
         .as_ref()
         .map(|t| t.state == TaskState::Zombie)
         .unwrap_or(false);
     if cur_zombie {
         let next = sched.pick_next(cpu);
-        if next != cur && next != idle {
-            let from = sched.ctx_ptr(cur);
-            let to = sched.ctx_ptr(next);
+        if next != cur {
             sched.set_state(next, TaskState::Running);
             crate::smp::set_current(next);
-            context_switch_unlock(lock, from, to);
+            switch_unlock(lock, cur, next);
             return; // lock released mid-switch
         }
         lock.unlock();
@@ -1079,11 +1167,9 @@ pub unsafe fn tick_preempt(from_el0: bool) {
         if woke {
             let next = sched.pick_next(cpu);
             if next != idle {
-                let from = sched.ctx_ptr(cur);
-                let to = sched.ctx_ptr(next);
                 sched.set_state(next, TaskState::Running);
                 crate::smp::set_current(next);
-                context_switch_unlock(lock, from, to);
+                switch_unlock(lock, cur, next);
                 return; // lock released mid-switch
             }
         }
@@ -1111,6 +1197,7 @@ pub unsafe fn tick_preempt(from_el0: bool) {
 pub unsafe fn yield_cpu() {
     let lock = sched_lock();
     lock.lock();
+    reap_previous_switch_locked();
     if !switch_best(true) {
         lock.unlock();
     }
@@ -1134,10 +1221,21 @@ pub unsafe fn yield_cpu() {
 /// held).
 pub unsafe fn reschedule() -> bool {
     let sched = &mut *core::ptr::addr_of_mut!(SCHEDULER);
+    reap_previous_switch(sched);
     let cpu = crate::smp::cpu_index();
     let Some(wslot) = sched.take_woken() else {
         return false;
     };
+    // The woken record is not a runnable claim: the task may have been
+    // killed after being woken (another core's syscall queued this record
+    // before that core switched away).  Never switch to a zombie — its
+    // page tables may already have been reclaimed.
+    if !sched
+        .task_at(wslot)
+        .is_some_and(|t| t.state == TaskState::Ready)
+    {
+        return false;
+    }
     let cur = crate::smp::current_idx();
     if cur == crate::smp::idle_slot(cpu) {
         return false; // idle context — never preempt it here (its loop handles picks)
@@ -1160,12 +1258,10 @@ pub unsafe fn reschedule() -> bool {
             .unwrap_or("?"),
         w_prio,
     );
-    let from = sched.ctx_ptr(cur);
-    let to = sched.ctx_ptr(wslot);
     sched.set_state(cur, TaskState::Ready);
     sched.set_state(wslot, TaskState::Running);
     crate::smp::set_current(wslot);
-    context_switch_unlock(sched_lock(), from, to);
+    switch_unlock(sched_lock(), cur, wslot);
     true
 }
 
@@ -1209,6 +1305,7 @@ pub fn task_name(id: TaskId) -> Option<&'static str> {
 pub fn kill_task(id: TaskId) -> bool {
     let lock = sched_lock();
     lock.lock();
+    unsafe { reap_previous_switch_locked() };
     let r = unsafe { kill_task_locked(id) };
     lock.unlock();
     r
@@ -1216,23 +1313,35 @@ pub fn kill_task(id: TaskId) -> bool {
 
 /// `kill_task` with `SCHED_LOCK` already held (callers: the syscall
 /// dispatcher, which runs the whole syscall under the lock).
+///
+/// Page-table reclamation is deferred when the victim may still have its
+/// table installed on some CPU: the victim's own core switches away at its
+/// next scheduling point (tick or syscall tail), and the last CPU to clear
+/// its `ttbr_cpus` bit frees the tables then.  Freeing them here would
+/// leave that CPU walking freed frames (a use-after-free) — the pre-fix
+/// bug hit any kill of a task running on another core.
 pub unsafe fn kill_task_locked(id: TaskId) -> bool {
     let sched = &mut *core::ptr::addr_of_mut!(SCHEDULER);
-    let current = sched.current_id();
     let t = match sched.task_by_id_mut(id) {
         Some(t) => t,
         None => return false,
     };
-    let victim_ttbr0 = t.ttbr0;
-    let victim_is_current = id == current;
     t.state = TaskState::Zombie;
     t.recv_blocked = false;
-    // Free the victim's address space unless it is ourselves (its
-    // tables stay active until the next switch; freeing them now would
-    // be unsafe — self-kill leaks them instead, like exit_current).
-    if victim_ttbr0 != 0 && !victim_is_current {
+    // A zombie must never be resurrected by a wake source: a killed
+    // sleeper would otherwise be marked Ready by the next tick and could
+    // resume on page tables that have already been freed.  Clearing the
+    // IRQ wait also stops a dead task from owning a device interrupt.
+    t.sleep_deadline = 0;
+    t.irq_wait = None;
+    // Free the victim's address space only when no CPU can still have its
+    // TTBR0 loaded.  Otherwise the switch-away path reclaims it; the victim
+    // can never be picked again, so the tables are unreachable but must
+    // stay valid until that CPU has finished the switch.
+    if t.ttbr0 != 0 && t.ttbr_cpus == 0 {
+        let root = t.ttbr0;
         t.ttbr0 = 0;
-        crate::mem::page_table::free_task_tables(victim_ttbr0 as usize);
+        crate::mem::page_table::free_task_tables(root as usize);
     }
     // The victim can no longer free its own frames; forget the ownership
     // records without recycling the frames (peers may still map them).
@@ -1249,19 +1358,20 @@ pub fn exit_current() -> ! {
     lock.lock();
     unsafe {
         let sched = &mut *core::ptr::addr_of_mut!(SCHEDULER);
+        reap_previous_switch(sched);
         let cpu = crate::smp::cpu_index();
         let idx = crate::smp::current_idx();
         let me = sched.current_id();
         sched.set_state(idx, TaskState::Zombie);
         log::debug!("task {:?} '{}' exited", me, sched.current_name());
         crate::mem::frame::release_owner(me.0);
-        // Switch to the next runnable task; nothing must return here.
+        // Switch to the next runnable task; nothing must return here.  The
+        // exiting task's own TTBR0 bit is cleared (and its page tables
+        // freed) by this CPU's next scheduling entry.
         let next = sched.pick_next(cpu);
-        let from = sched.ctx_ptr(idx);
-        let to = sched.ctx_ptr(next);
         sched.set_state(next, TaskState::Running);
         crate::smp::set_current(next);
-        context_switch_unlock(lock, from, to);
+        switch_unlock(lock, idx, next);
     }
     unreachable!("exit_current resumed a zombie")
 }
@@ -1281,6 +1391,7 @@ pub unsafe fn enter() {
     let lock = sched_lock();
     lock.lock();
     let sched = &mut *core::ptr::addr_of_mut!(SCHEDULER);
+    reap_previous_switch(sched);
     let cpu = crate::smp::cpu_index();
     let idle = crate::smp::idle_slot(cpu);
 
@@ -1290,15 +1401,17 @@ pub unsafe fn enter() {
         return; // nothing spawned — nothing to run
     }
 
-    let from = sched.ctx_ptr(idle); // idle slot = our boot context
-    let to = sched.ctx_ptr(next);
     sched.set_state(next, TaskState::Running);
     crate::smp::set_current(next);
-
-    context_switch_unlock(lock, from, to);
+    switch_unlock(lock, idle, next);
 
     // Resumed only when every server task blocked/zombie → kmain continues.
-    // The lock was released mid-switch above — it is *not* held here.
+    // The lock was released mid-switch above, so it must be re-acquired to
+    // clear the page-table reference of the task that switched back to us.
+    let lock = sched_lock();
+    lock.lock();
+    reap_previous_switch_locked();
+    lock.unlock();
     log::debug!("scheduler: back in kernel boot context");
 }
 
@@ -1313,6 +1426,7 @@ pub unsafe fn schedule() {
     let lock = sched_lock();
     lock.lock();
     let sched = &mut *core::ptr::addr_of_mut!(SCHEDULER);
+    reap_previous_switch(sched);
     let cpu = crate::smp::cpu_index();
 
     let current_idx = crate::smp::current_idx();
@@ -1323,10 +1437,7 @@ pub unsafe fn schedule() {
         return;
     }
 
-    let from = sched.ctx_ptr(current_idx);
-    let to = sched.ctx_ptr(next_idx);
-
-    if from.is_null() || to.is_null() {
+    if sched.ctx_ptr(current_idx).is_null() || sched.ctx_ptr(next_idx).is_null() {
         lock.unlock();
         return;
     }
@@ -1341,7 +1452,7 @@ pub unsafe fn schedule() {
     sched.set_state(next_idx, TaskState::Running);
     crate::smp::set_current(next_idx);
 
-    context_switch_unlock(lock, from, to);
+    switch_unlock(lock, current_idx, next_idx);
 }
 
 extern "C" {
@@ -1443,14 +1554,13 @@ pub unsafe fn secondary_enter(cpu: usize) -> ! {
         let lock = sched_lock();
         lock.lock();
         let sched = &mut *core::ptr::addr_of_mut!(SCHEDULER);
+        reap_previous_switch(sched);
         let next = sched.pick_next(cpu);
         if next != idle {
-            let from = sched.ctx_ptr(idle);
-            let to = sched.ctx_ptr(next);
             sched.set_state(idle, TaskState::Ready);
             sched.set_state(next, TaskState::Running);
             crate::smp::set_current(next);
-            context_switch_unlock(lock, from, to);
+            switch_unlock(lock, idle, next);
             // Resumed when a task on this CPU blocked / exited / was
             // ticked: re-check the runqueue from the top.
             continue;

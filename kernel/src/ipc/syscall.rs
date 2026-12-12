@@ -40,8 +40,8 @@
 
 use crate::mem::{frame, page_table, user, PAGE_SIZE};
 use crate::sched::task::{
-    context_switch_unlock, current_authority, current_ttbr0, find_live_task, kill_task_locked,
-    poke_idle_secondaries, sched_lock, Scheduler,
+    current_authority, current_ttbr0, find_live_task, kill_task_locked, poke_idle_secondaries,
+    reap_previous_switch_locked, sched_lock, switch_unlock, Scheduler,
 };
 use crate::sched::{Message, PendingSend, StagedSend, TaskId, TaskState, M_ANY};
 
@@ -49,6 +49,9 @@ use crate::sched::{Message, PendingSend, StagedSend, TaskId, TaskState, M_ANY};
 const EPERM: i32 = -1;
 /// Frame ownership denial: the run exists but belongs to another task.
 const EACCES: i32 = -13;
+/// The image's fixed region is still mapped/executing on another CPU;
+/// `exec`/`spawn` must be retried once the old instance has switched away.
+const EBUSY: i32 = -16;
 
 // ── Syscall numbers (must match `servers/libtanix-sys/src/sys.rs`) ────────────
 
@@ -165,7 +168,7 @@ unsafe fn switch_away(sched: &mut Scheduler, from_idx: usize, switched: &mut boo
     sched.set_state(next, TaskState::Running);
     crate::smp::set_current(next);
     *switched = true;
-    context_switch_unlock(sched_lock(), sched.ctx_ptr(from_idx), sched.ctx_ptr(next));
+    switch_unlock(sched_lock(), from_idx, next);
 }
 
 /// `send(dst, msg)` syscall.
@@ -479,9 +482,12 @@ unsafe fn sys_exec(name: u64) -> i32 {
             );
             return EPERM;
         }
-        let parent = {
+        let (parent, active) = {
             let sched = crate::sched::task::scheduler();
-            sched.task_by_id(target).map(|t| t.parent)
+            match sched.task_by_id(target) {
+                Some(t) => (Some(t.parent), t.ttbr_cpus != 0),
+                None => (None, false),
+            }
         };
         if authority & crate::server::AUTH_KILL == 0 && parent != Some(caller) {
             log::warn!(
@@ -491,6 +497,15 @@ unsafe fn sys_exec(name: u64) -> i32 {
                 target
             );
             return EPERM;
+        }
+        if active {
+            // The old instance still has its TTBR0 installed on a CPU.  Its
+            // context is about to be abandoned, but the fixed image region
+            // (code, data *and* its kernel stack) cannot be zeroed until
+            // that CPU executes the switch and reloads TTBR0.  Refuse now
+            // instead of killing the task on a half-completed exec.
+            log::warn!("exec: image '{}' still executing on another CPU — retry", s);
+            return EBUSY;
         }
         log::trace!("exec: killing previous '{}' instance {:?}", s, target);
         if !kill_task_locked(target) {
@@ -1225,6 +1240,7 @@ pub unsafe extern "C" fn tanix_syscall(nr: u64, a0: u64, a1: u64, a2: u64) -> u6
 
     let lock = sched_lock();
     lock.lock();
+    reap_previous_switch_locked();
     let mut switched = false;
     let result = match nr {
         SYS_SEND => sys_send(a0 as u32, a1, &mut switched) as u64,

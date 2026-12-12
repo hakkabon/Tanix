@@ -96,6 +96,14 @@ Task-control and frame syscalls are capability-checked in the kernel
   mappings by name.
 - `exit_task` allows self-exit; killing anything else needs `KILL` or
   parenthood. Kernel and idle contexts are never valid targets.
+- A task killed while another core may still have its page table loaded
+  is not reclaimed immediately: it becomes an unreachable zombie and the
+  last CPU to switch away from it frees its page tables. `spawn`/`exec`
+  of a fixed image whose previous instance is still mapped on another
+  CPU return `-16` (`EBUSY`) rather than zeroing the code/data/stack
+  region underneath a running context; callers retry once it has
+  switched out. A killed task therefore never frees memory that another
+  core is still executing on.
 - `alloc_frames` records the calling task as owner of the exact
   contiguous run (up to 16 MiB / 4096 pages, at most 128 live grants).
   `free_frames`, `share_frames`, `unshare_frames` and `map_cow` accept

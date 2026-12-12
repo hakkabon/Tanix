@@ -19,6 +19,17 @@ dates/groupings are best-effort.
   mappings.  `pm` now validates its own clients (only the root server may
   request spawns; exits are limited to the target itself or its recorded
   parent) so it cannot be used as a proxy around those kernel checks.
+- Fixed the cross-core kill use-after-free: killing a task that another
+  CPU is still running (or about to run) no longer frees its page tables
+  under that CPU.  Each task tracks the CPUs that may have its `TTBR0`
+  installed; the last one to switch away performs reclamation.  Fixed
+  image regions are guarded the same way — `spawn`/`exec` return `-16`
+  (`EBUSY`) while a previous instance is still mapped elsewhere instead
+  of zeroing its code/data/kernel stack.  The tick path also switches an
+  unreachable zombie off the CPU even when only the idle slot remains,
+  and kill/fault paths clear every wake source (sleep deadline, IRQ wait,
+  receive block, stale wakeup record), so a dead task can never be made
+  runnable again after its page tables are freed.
 - Hardened the syscall boundary: every EL0 buffer is validated
   page-by-page (EL0 access, write permission, Normal memory), read and
   write copies go through translated physical addresses, and the complete

@@ -177,11 +177,12 @@ fn from_el0(spsr: u64) -> bool {
 /// Phase 11: takes `SCHED_LOCK`; the switch releases it between saving
 /// this context and restoring the next one.  The zombie is never re-picked.
 unsafe fn kill_faulting_task(esr: u64, elr: u64, far: u64) -> ! {
-    use crate::sched::task::{context_switch_unlock, scheduler};
+    use crate::sched::task::{reap_previous_switch_locked, scheduler, switch_unlock};
     use crate::sched::TaskState;
 
     let lock = crate::sched::task::sched_lock();
     lock.lock();
+    reap_previous_switch_locked();
     let sched = scheduler();
     let cpu = crate::smp::cpu_index();
     let idx = crate::smp::current_idx();
@@ -199,6 +200,8 @@ unsafe fn kill_faulting_task(esr: u64, elr: u64, far: u64) -> ! {
     if let Some(t) = sched.task_at_mut(idx) {
         t.recv_blocked = false;
         t.recv_buf = 0;
+        t.sleep_deadline = 0;
+        t.irq_wait = None;
     }
     // The faulting task cannot free its frames any more; forget the
     // ownership records without recycling memory that may still be mapped.
@@ -207,11 +210,9 @@ unsafe fn kill_faulting_task(esr: u64, elr: u64, far: u64) -> ! {
     // Switch to the next runnable task (this core's idle slot when nothing
     // else is runnable); the zombie never runs again.
     let next = sched.pick_next(cpu);
-    let from = sched.ctx_ptr(idx);
-    let to = sched.ctx_ptr(next);
     sched.set_state(next, TaskState::Running);
     crate::smp::set_current(next);
-    context_switch_unlock(lock, from, to);
+    switch_unlock(lock, idx, next);
     unreachable!("kill_faulting_task resumed a zombie")
 }
 
