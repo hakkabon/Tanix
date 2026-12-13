@@ -75,7 +75,7 @@ pub fn resolve_user_fault(far: usize, esr: u64) -> bool {
         for r in regions.iter() {
             if r.kind == REGION_STACK && page >= r.base && page < r.base + r.pages * PAGE_SIZE {
                 unsafe {
-                    page_table::map_user_frame(ttbr0, page, page, page_table::FLAGS_USER_RWX);
+                    page_table::map_user_frame(ttbr0, page, page, page_table::FLAGS_USER_RW);
                 }
                 log::debug!("phase 19: stack grow -> {:#x} (task '{}')", page, task_name);
                 handled = true;
@@ -128,7 +128,7 @@ pub fn resolve_user_fault(far: usize, esr: u64) -> bool {
                                 ttbr0,
                                 page,
                                 page,
-                                page_table::FLAGS_USER_RWX,
+                                page_table::FLAGS_USER_RW,
                             );
                         }
                         log::debug!(
@@ -197,7 +197,7 @@ unsafe fn cow_split(root: usize, va: usize, entry: u64) -> bool {
         None => return false, // OOM — let the task die
     };
     core::ptr::copy_nonoverlapping(shared as *const u8, fresh as *mut u8, PAGE_SIZE);
-    page_table::write_user_page(root, va, (fresh as u64) | page_table::FLAGS_USER_RWX);
+    page_table::write_user_page(root, va, (fresh as u64) | page_table::FLAGS_USER_RW);
     log::info!(
         "phase 19: COW split {:#x} ({:#x} -> {:#x}, private RW) — task '{}'",
         va,

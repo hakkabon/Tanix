@@ -37,6 +37,8 @@ pub const DESC_AP_RW_EL1: u64 = 0b00 << 6; // R/W at EL1, no access EL0
 pub const DESC_AP_RO_EL1: u64 = 0b10 << 6; // R/O at EL1, no access EL0
 /// R/W at EL1 and EL0 — the EL0 task's own pages (Phase 6).
 pub const DESC_AP_RW_EL0: u64 = 0b01 << 6;
+/// R/O at EL1 and EL0 — read-only user pages (code, rodata, COW).
+pub const DESC_AP_RO_EL0: u64 = 0b11 << 6;
 /// Mask covering both AP[2:1] bits.
 pub const DESC_AP_MASK: u64 = 0b11 << 6;
 
@@ -52,8 +54,13 @@ pub const ATTR_DEVICE: u64 = 1 << 2; // index 1 = Device-nGnRnE
 pub const FLAGS_KERNEL_RWX: u64 =
     DESC_VALID | DESC_PAGE | DESC_AF | DESC_SH_INNER | DESC_AP_RW_EL1 | ATTR_NORMAL;
 
+/// Kernel read/write data page — non-executable at both EL1 and EL0
+/// (used when a task's frames are demoted back to kernel-only).
+pub const FLAGS_KERNEL_RW: u64 = FLAGS_KERNEL_RWX | DESC_PXN | DESC_UXN;
+
 /// Read-only kernel page (for .rodata sections — Phase 4).
-pub const FLAGS_KERNEL_RO: u64 = FLAGS_KERNEL_RWX | DESC_PXN | DESC_UXN;
+pub const FLAGS_KERNEL_RO: u64 =
+    (FLAGS_KERNEL_RWX & !DESC_AP_MASK) | DESC_AP_RO_EL1 | DESC_PXN | DESC_UXN;
 
 /// Device MMIO mapping: non-executable, non-cacheable.
 pub const FLAGS_DEVICE: u64 =
@@ -74,10 +81,41 @@ pub const FLAGS_BLOCK_NORMAL: u64 =
 pub const FLAGS_BLOCK_DEVICE: u64 =
     DESC_VALID | DESC_AF | DESC_AP_RW_EL1 | DESC_UXN | DESC_PXN | ATTR_DEVICE;
 
-/// Normal (WB/WA cacheable) 4 KiB page, RW at EL1 **and EL0**, executable
-/// by EL0 — the body of a server's private region (Phase 6).
-pub const FLAGS_USER_RWX: u64 =
-    DESC_VALID | DESC_PAGE | DESC_AF | DESC_SH_INNER | DESC_AP_RW_EL0 | ATTR_NORMAL;
+// W^X: an EL0-visible page is never writable and executable at the same
+// time.  `FLAGS_USER_RW` (data) is UXN; `FLAGS_USER_RX` (code) is read-only
+// at EL0.  `assert_wx` below rejects any descriptor that violates this.
+
+/// Normal (WB/WA cacheable) 4 KiB page, RW at EL1 and EL0, non-executable —
+/// task data, stacks and shared buffers.
+pub const FLAGS_USER_RW: u64 = DESC_VALID
+    | DESC_PAGE
+    | DESC_AF
+    | DESC_SH_INNER
+    | DESC_AP_RW_EL0
+    | DESC_UXN
+    | DESC_PXN
+    | ATTR_NORMAL;
+
+/// Normal 4 KiB page, read-only at EL1 and EL0, executable only by EL0 —
+/// server code.  Read-only forbids EL0 writes; PXN keeps the kernel from
+/// executing it at EL1.
+pub const FLAGS_USER_RX: u64 = DESC_VALID
+    | DESC_PAGE
+    | DESC_AF
+    | DESC_SH_INNER
+    | DESC_AP_RO_EL0
+    | DESC_PXN
+    | ATTR_NORMAL;
+
+/// Normal 4 KiB page, read-only at EL1 and EL0, non-executable — `.rodata`.
+pub const FLAGS_USER_RO: u64 = DESC_VALID
+    | DESC_PAGE
+    | DESC_AF
+    | DESC_SH_INNER
+    | DESC_AP_RO_EL0
+    | DESC_UXN
+    | DESC_PXN
+    | ATTR_NORMAL;
 
 /// Device-nGnRnE 4 KiB page, RW at EL1 and EL0, non-executable — MMIO
 /// windows granted to a trusted server (the display server's virtio-mmio).
@@ -86,10 +124,10 @@ pub const FLAGS_USER_DEVICE: u64 =
 
 // ── Copy-on-write marker bit (Phase 19) ───────────────────────────────────────
 
-/// Bit 11 of a stage-1 descriptor is *ignored* by the translation
-/// hardware: it is AP[2], only meaningful when the AN bit (bit 10) is
-/// set, and it is never part of a physical address (4 KiB-aligned frames
-/// leave bits [11:0] clear).  We borrow it as a kernel-side
+/// Bit 11 of a stage-1 descriptor is `nG` (non-global) and is never part
+/// of a physical address (4 KiB-aligned frames leave bits [11:0] clear).
+/// User mappings already live in per-task page tables and every change
+/// flushes the TLB, so the bit is free to borrow as a kernel-side
 /// "copy-on-write" tag: a valid user page with this bit set is shared
 /// read-only (AP = 0b11 — R/O at both EL1 and EL0).  A permission fault
 /// on a tagged page makes the kernel copy the frame into a fresh private
@@ -97,9 +135,17 @@ pub const FLAGS_USER_DEVICE: u64 =
 pub const DESC_COW_TAG: u64 = 1 << 11;
 
 /// Shared read-only page (EL0 and EL1), carrying the COW tag — used for the
-/// shared zero page (demand filling) and for COW-mapped frame runs.
-pub const FLAGS_USER_COW: u64 =
-    DESC_VALID | DESC_PAGE | DESC_AF | DESC_SH_INNER | (0b11 << 6) | DESC_COW_TAG | ATTR_NORMAL;
+/// shared zero page (demand filling) and for COW-mapped frame runs.  Shared
+/// data is never executable.
+pub const FLAGS_USER_COW: u64 = DESC_VALID
+    | DESC_PAGE
+    | DESC_AF
+    | DESC_SH_INNER
+    | DESC_AP_RO_EL0
+    | DESC_COW_TAG
+    | DESC_UXN
+    | DESC_PXN
+    | ATTR_NORMAL;
 
 /// The physical frame every zero-fill demand page initially aliases
 /// (Phase 19).  A write to it is caught, the COW split copies this page
@@ -182,6 +228,23 @@ pub fn kernel_l0_phys() -> PhysAddr {
 
 // ── Mapping helpers ───────────────────────────────────────────────────────────
 
+/// Enforce W^X on every descriptor that becomes visible to EL0.
+///
+/// Writable means AP = 0b01 (RW at EL1 and EL0); executable means UXN is
+/// clear.  Read-only executable code (AP = 0b11, UXN clear) is allowed;
+/// EL1-only descriptors (AP = 0b00) are not user mappings and are not
+/// constrained here.
+#[inline]
+fn assert_wx(flags: u64) {
+    let el0_writable = flags & DESC_AP_MASK == DESC_AP_RW_EL0;
+    let el0_executable = flags & DESC_UXN == 0;
+    assert!(
+        !(el0_writable && el0_executable),
+        "W^X: refusing writable+executable EL0 descriptor (flags={:#x})",
+        flags
+    );
+}
+
 /// Allocate and zero a new page table frame.
 ///
 /// # Safety
@@ -220,6 +283,7 @@ unsafe fn ensure_table(table: *mut PageTable, idx: usize) -> *mut PageTable {
 pub unsafe fn map_page(vaddr: VirtAddr, paddr: PhysAddr, flags: u64) {
     debug_assert_eq!(vaddr & (PAGE_SIZE - 1), 0, "map_page: vaddr unaligned");
     debug_assert_eq!(paddr & (PAGE_SIZE - 1), 0, "map_page: paddr unaligned");
+    assert_wx(flags);
 
     let l0 = core::ptr::addr_of_mut!(KERNEL_L0);
     let l1 = ensure_table(l0, l0_idx(vaddr));
@@ -273,6 +337,7 @@ pub unsafe fn map_block(vaddr: VirtAddr, paddr: PhysAddr, size: usize, flags: u6
         0,
         "map_block: paddr unaligned"
     );
+    assert_wx(flags);
 
     let l0 = core::ptr::addr_of_mut!(KERNEL_L0);
     let l1 = ensure_table(l0, l0_idx(vaddr));
@@ -349,6 +414,7 @@ pub unsafe fn clone_kernel_table() -> PhysAddr {
 pub unsafe fn map_user_pages(root: PhysAddr, va: usize, size: usize, flags: u64) {
     debug_assert_eq!(va & (PAGE_SIZE - 1), 0, "map_user_pages: va unaligned");
     debug_assert_eq!(size & (PAGE_SIZE - 1), 0, "map_user_pages: size unaligned");
+    assert_wx(flags);
 
     let l0 = root as *mut PageTable;
     let l1 = ensure_table(l0, l0_idx(va));
@@ -400,6 +466,7 @@ pub unsafe fn map_user_pages(root: PhysAddr, va: usize, size: usize, flags: u64)
 pub unsafe fn map_user_frame(root: PhysAddr, va: usize, pa: PhysAddr, flags: u64) {
     debug_assert_eq!(va & (PAGE_SIZE - 1), 0, "map_user_frame: va unaligned");
     debug_assert_eq!(pa & (PAGE_SIZE - 1), 0, "map_user_frame: pa unaligned");
+    assert_wx(flags);
 
     let l0 = root as *mut PageTable;
     let l1 = ensure_table(l0, l0_idx(va));
@@ -432,6 +499,55 @@ pub unsafe fn read_user_page(root: PhysAddr, va: usize) -> u64 {
     }
     let l3 = (l2e & 0x0000_FFFF_FFFF_F000) as *const PageTable;
     (*l3).entry(l3_idx(va))
+}
+
+/// Debug-only W^X audit of every EL0-visible descriptor reachable from
+/// `root`: no page may be writable and executable at EL0, and every
+/// EL0-executable page must also be PXN (the kernel must not run it).
+/// Returns the number of EL0 (executable, non-executable) pages.
+///
+/// # Safety
+/// `root` must be a valid task table (phys).
+#[cfg(debug_assertions)]
+pub unsafe fn audit_user_wx(root: PhysAddr) -> (usize, usize) {
+    unsafe fn walk(table: PhysAddr, level: usize, exec: &mut usize, data: &mut usize) {
+        let t = table as *const PageTable;
+        for i in 0..512 {
+            let e = (*t).entry(i);
+            if e & DESC_VALID == 0 {
+                continue;
+            }
+            if level < 3 && e & DESC_TABLE != 0 {
+                walk((e & 0x0000_FFFF_FFFF_F000) as usize, level + 1, exec, data);
+                continue;
+            }
+            // AP[1] = 1 is what makes a descriptor EL0-visible.
+            if e & DESC_AP_RW_EL0 == 0 {
+                continue;
+            }
+            let writable = e & DESC_AP_MASK == DESC_AP_RW_EL0;
+            let executable = e & DESC_UXN == 0;
+            assert!(
+                !(writable && executable),
+                "W^X audit: EL0 descriptor is writable+executable ({:#x})",
+                e
+            );
+            assert!(
+                !executable || e & DESC_PXN != 0,
+                "W^X audit: EL0-executable descriptor lacks PXN ({:#x})",
+                e
+            );
+            if executable {
+                *exec += 1;
+            } else {
+                *data += 1;
+            }
+        }
+    }
+    let mut exec = 0;
+    let mut data = 0;
+    walk(root, 0, &mut exec, &mut data);
+    (exec, data)
 }
 
 /// Translate `va` through the table rooted at `root`, returning the final
@@ -488,6 +604,7 @@ pub unsafe fn translate_user(root: PhysAddr, va: usize) -> Option<(PhysAddr, u64
 /// # Safety
 /// `root` must be a valid task table (phys).
 pub unsafe fn write_user_page(root: PhysAddr, va: usize, entry: u64) {
+    assert_wx(entry);
     let l0 = root as *mut PageTable;
     let l1 = ((&*l0).entry(l0_idx(va)) & 0x0000_FFFF_FFFF_F000) as *mut PageTable;
     let l2 = ((&*l1).entry(l1_idx(va)) & 0x0000_FFFF_FFFF_F000) as *mut PageTable;
@@ -508,6 +625,7 @@ pub unsafe fn set_user_block(root: PhysAddr, va: usize, flags: u64) {
         0,
         "set_user_block: va unaligned"
     );
+    assert_wx(flags);
     let l0 = root as *mut PageTable;
     let l1 = ensure_table(l0, l0_idx(va));
     let l2 = ensure_table(l1, l1_idx(va));

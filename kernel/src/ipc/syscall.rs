@@ -607,7 +607,7 @@ unsafe fn sys_alloc_frames(pages: u32) -> u64 {
             ttbr0 as usize,
             base,
             pages as usize * PAGE_SIZE,
-            page_table::FLAGS_USER_RWX,
+            page_table::FLAGS_USER_RW,
         );
         page_table::flush_tlb();
     }
@@ -642,7 +642,7 @@ unsafe fn sys_free_frames(base: u64, pages: u32) -> i32 {
     for i in 0..pages as usize {
         let pa = base as usize + i * PAGE_SIZE;
         if ttbr0 != 0 {
-            page_table::map_user_pages(ttbr0 as usize, pa, PAGE_SIZE, page_table::FLAGS_KERNEL_RWX);
+            page_table::map_user_pages(ttbr0 as usize, pa, PAGE_SIZE, page_table::FLAGS_KERNEL_RW);
         }
         frame::free_frame(pa);
     }
@@ -886,7 +886,7 @@ unsafe fn sys_share_frames(base: u64, pages: u32, task: u32) -> i32 {
             ttbr0 as usize,
             base as usize,
             pages as usize * PAGE_SIZE,
-            page_table::FLAGS_USER_RWX,
+            page_table::FLAGS_USER_RW,
         );
     });
     page_table::flush_tlb();
@@ -926,7 +926,7 @@ unsafe fn sys_unshare_frames(base: u64, pages: u32, task: u32) -> i32 {
                 ttbr0 as usize,
                 base as usize + i * PAGE_SIZE,
                 PAGE_SIZE,
-                page_table::FLAGS_KERNEL_RWX,
+                page_table::FLAGS_KERNEL_RW,
             );
         }
     });

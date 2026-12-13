@@ -9,6 +9,16 @@ dates/groupings are best-effort.
 
 ## [Unreleased] — CAN-FD IPC, syscall hardening, and shipped-feature docs
 
+- Enforced W^X on EL0 server mappings: the ELF loader classifies LOAD
+  segments and the spawn path maps code read-only/executable, `.rodata`
+  read-only/non-executable, and data/BSS/stacks read-write with `UXN`.
+  No user page is writable and executable at once; the page-table API
+  rejects W+X EL0 descriptors, and debug builds walk the finished task
+  table at spawn to audit `PXN`/`UXN`.  COW/zero-fill pages are
+  non-executable too, and the server/guest link scripts page-align
+  segment boundaries so the permissions are expressible at 4 KiB
+  granularity.  Kernel-only identity mappings (used to run EL1 guests)
+  remain executable — the guarantee covers EL0 tasks.
 - Enforced task and frame authority: `spawn`/`exec`/`exit_task` now
   require kernel-granted capability bits and parent ownership, children
   can never receive more task-control authority than their creator,

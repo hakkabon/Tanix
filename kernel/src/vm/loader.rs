@@ -11,7 +11,7 @@
 //!   Stripped / static binaries only (no dynamic linker).
 
 use crate::hypervisor::HvError;
-use crate::mem::PhysAddr;
+use crate::mem::{PhysAddr, PAGE_SIZE};
 
 // ── ELF64 constants ───────────────────────────────────────────────────────────
 
@@ -20,6 +20,8 @@ const ELFCLASS64: u8 = 2;
 const ELFDATA2LSB: u8 = 1; // little-endian
 const EM_AARCH64: u16 = 183;
 const PT_LOAD: u32 = 1;
+const PF_X: u32 = 1; // executable
+const PF_W: u32 = 2; // writable
 
 // ── ELF64 section-header constants (needed to find relocation tables) ────────
 
@@ -107,14 +109,97 @@ struct Elf64Phdr {
 
 // ── Loader entry points ───────────────────────────────────────────────────────
 
-/// Loaded image: entry point plus the end of the LOAD footprint
-/// (highest `vaddr + memsz`, page-rounded) — Phase 6 uses the latter to
-/// decide which pages of a server region must be made EL0-visible.
+/// Loaded image: entry point, LOAD footprint and the page-aligned
+/// permission ranges needed to map the image with W^X.
+///
+/// `text_*` covers executable LOAD segments (PF_X), `rodata_*` covers
+/// read-only non-executable segments (PF_R without PF_W), and everything
+/// else in `[base, image_end)` is writable data/bss.  Empty ranges are
+/// reported as `start == end == 0`.
 #[derive(Debug, Clone, Copy)]
 pub struct LoadedImage {
     pub entry: PhysAddr,
     /// First byte after the loaded image (text/data/bss), 4 KiB-aligned.
     pub image_end: PhysAddr,
+    /// Absolute, page-rounded executable range.
+    pub text_start: PhysAddr,
+    pub text_end: PhysAddr,
+    /// Absolute, page-rounded read-only (non-executable) range.
+    pub rodata_start: PhysAddr,
+    pub rodata_end: PhysAddr,
+}
+
+#[inline]
+fn page_down(addr: usize) -> usize {
+    addr & !(PAGE_SIZE - 1)
+}
+
+#[inline]
+fn page_up(addr: usize) -> usize {
+    (addr + PAGE_SIZE - 1) & !(PAGE_SIZE - 1)
+}
+
+#[inline]
+fn pages_overlap(a_start: usize, a_end: usize, b_start: usize, b_end: usize) -> bool {
+    a_end > a_start && b_end > b_start && a_start < b_end && b_start < a_end
+}
+
+/// Page-aligned ranges derived from the program headers, still holding
+/// link-time (absolute for servers) addresses.
+#[derive(Debug, Clone, Copy)]
+struct LoadRanges {
+    text_start: usize,
+    text_end: usize,
+    ro_start: usize,
+    ro_end: usize,
+}
+
+impl Default for LoadRanges {
+    fn default() -> Self {
+        Self {
+            text_start: usize::MAX,
+            text_end: 0,
+            ro_start: usize::MAX,
+            ro_end: 0,
+        }
+    }
+}
+
+impl LoadRanges {
+    fn extend_text(&mut self, start: usize, end: usize) {
+        self.text_start = self.text_start.min(start);
+        self.text_end = self.text_end.max(end);
+    }
+
+    fn extend_ro(&mut self, start: usize, end: usize) {
+        self.ro_start = self.ro_start.min(start);
+        self.ro_end = self.ro_end.max(end);
+    }
+
+    /// Page-round the ranges and refuse images whose executable and
+    /// non-executable segments share a page (W^X cannot be expressed at
+    /// 4 KiB granularity; `servers/link.ld` page-aligns the sections).
+    fn finish(mut self) -> Result<Self, HvError> {
+        if self.text_end > self.text_start {
+            self.text_start = page_down(self.text_start);
+            self.text_end = page_up(self.text_end);
+        } else {
+            self.text_start = 0;
+            self.text_end = 0;
+        }
+        if self.ro_end > self.ro_start {
+            self.ro_start = page_down(self.ro_start);
+            self.ro_end = page_up(self.ro_end);
+        } else {
+            self.ro_start = 0;
+            self.ro_end = 0;
+        }
+        if pages_overlap(self.text_start, self.text_end, self.ro_start, self.ro_end) {
+            log::error!("loader: executable and read-only segments share a page");
+            return Err(HvError::NotSupported);
+        }
+        Ok(self)
+    }
 }
 
 /// Detect the image format, load it, and return the guest entry point.
@@ -135,9 +220,15 @@ pub fn load_flat_full(
     // (debug info, symbol tables), so the RAM check is done against the
     // LOAD-segment footprint inside load_elf64, not the file size.
     if image.len() >= 64 && image[0..4] == ELFMAG {
-        let (entry, footprint) = load_elf64(image, ram_base, ram_size)?;
-        let image_end = (footprint + 0xFFF) & !0xFFF;
-        Ok(LoadedImage { entry, image_end })
+        let elf = load_elf64(image, ram_base, ram_size)?;
+        Ok(LoadedImage {
+            entry: elf.entry,
+            image_end: page_up(elf.footprint),
+            text_start: elf.ranges.text_start,
+            text_end: elf.ranges.text_end,
+            rodata_start: elf.ranges.ro_start,
+            rodata_end: elf.ranges.ro_end,
+        })
     } else {
         if image.len() > ram_size {
             log::error!(
@@ -147,8 +238,17 @@ pub fn load_flat_full(
             return Err(HvError::NoMemory);
         }
         load_raw(image, ram_base)?;
-        let image_end = (ram_base + image.len() + 0xFFF) & !0xFFF;
-        Ok(LoadedImage { entry: ram_base, image_end })
+        // A flat image is a contiguous code blob starting at its entry;
+        // without format metadata the whole blob is treated as executable.
+        let image_end = page_up(ram_base + image.len());
+        Ok(LoadedImage {
+            entry: ram_base,
+            image_end,
+            text_start: page_down(ram_base),
+            text_end: image_end,
+            rodata_start: 0,
+            rodata_end: 0,
+        })
     }
 }
 
@@ -165,15 +265,22 @@ fn load_raw(image: &[u8], ram_base: PhysAddr) -> Result<PhysAddr, HvError> {
     Ok(ram_base)
 }
 
+struct ElfImage {
+    entry: PhysAddr,
+    footprint: usize,
+    ranges: LoadRanges,
+}
+
 /// Parse an ELF64 AArch64 image and copy LOAD segments into guest RAM.
 ///
-/// Returns `(entry, footprint)` where `footprint` is the highest
-/// `vaddr + memsz` across LOAD segments (already validated to fit).
+/// Returns the entry point, the highest `vaddr + memsz` across LOAD
+/// segments (already validated to fit) and the page-aligned permission
+/// ranges of the executable / read-only segments.
 fn load_elf64(
     image: &[u8],
     ram_base: PhysAddr,
     ram_size: usize,
-) -> Result<(PhysAddr, usize), HvError> {
+) -> Result<ElfImage, HvError> {
     // SAFETY: we have already confirmed image.len() >= 64.
     let hdr: &Elf64Hdr = unsafe { &*(image.as_ptr() as *const Elf64Hdr) };
 
@@ -201,9 +308,12 @@ fn load_elf64(
         entry, phnum, phoff
     );
 
-    // First pass: validate the program headers and compute the LOAD
-    // footprint (highest vaddr + memsz) to check it fits in the RAM region.
+    // First pass: validate the program headers, compute the LOAD footprint
+    // (highest vaddr + memsz) and classify the segments for W^X mapping.
     let mut footprint: usize = 0;
+    let mut ranges = LoadRanges::default();
+    let mut rw_start = usize::MAX;
+    let mut rw_end = 0usize;
     for i in 0..phnum {
         let phdr_off = phoff + i * phentsize;
         if phdr_off + phentsize > image.len() {
@@ -217,9 +327,41 @@ fn load_elf64(
             continue;
         }
 
-        let end = { phdr.p_vaddr } as usize + { phdr.p_memsz } as usize;
+        let file_offset = { phdr.p_offset } as usize;
+        let file_size = { phdr.p_filesz } as usize;
+        let mem_size = { phdr.p_memsz } as usize;
+        let vaddr = { phdr.p_vaddr } as usize;
+
+        // The second pass copies directly out of the image; keep it inside
+        // the file and inside the segment.
+        if file_size > mem_size
+            || file_offset
+                .checked_add(file_size)
+                .is_none_or(|end| end > image.len())
+        {
+            log::error!("loader: LOAD segment outside the image");
+            return Err(HvError::NotSupported);
+        }
+
+        let end = vaddr.checked_add(mem_size).ok_or(HvError::NotSupported)?;
         if end > footprint {
             footprint = end;
+        }
+
+        let abs_start = ram_base.checked_add(vaddr).ok_or(HvError::NoMemory)?;
+        let abs_end = abs_start.checked_add(mem_size).ok_or(HvError::NoMemory)?;
+        let flags = { phdr.p_flags };
+        if flags & PF_X != 0 && flags & PF_W != 0 {
+            log::error!("loader: refusing a writable+executable LOAD segment");
+            return Err(HvError::NotSupported);
+        }
+        if flags & PF_X != 0 {
+            ranges.extend_text(abs_start, abs_end);
+        } else if flags & PF_W == 0 {
+            ranges.extend_ro(abs_start, abs_end);
+        } else {
+            rw_start = rw_start.min(abs_start);
+            rw_end = rw_end.max(abs_end);
         }
     }
 
@@ -229,6 +371,18 @@ fn load_elf64(
             footprint, ram_size
         );
         return Err(HvError::NoMemory);
+    }
+
+    let ranges = ranges.finish()?;
+    if rw_end > rw_start {
+        let rw_start = page_down(rw_start);
+        let rw_end = page_up(rw_end);
+        if pages_overlap(ranges.text_start, ranges.text_end, rw_start, rw_end)
+            || pages_overlap(ranges.ro_start, ranges.ro_end, rw_start, rw_end)
+        {
+            log::error!("loader: writable segment shares a page with a non-writable segment");
+            return Err(HvError::NotSupported);
+        }
     }
 
     // Second pass: copy the LOAD segments.
@@ -288,7 +442,11 @@ fn load_elf64(
     // mirroring how a dynamic loader processes R_AARCH64_ABS64/RELATIVE.
     apply_relocations(image, ram_base, footprint);
 
-    Ok((entry, footprint))
+    Ok(ElfImage {
+        entry,
+        footprint,
+        ranges,
+    })
 }
 
 /// Apply base-0 relocations: for every relocation record targeting an

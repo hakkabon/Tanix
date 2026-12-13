@@ -25,11 +25,17 @@ SECTIONS
         *(.text*)
     }
 
-    .rodata : ALIGN(8) { *(.rodata*) }
-    .data   : ALIGN(8) { *(.data*)   }
+    /*
+     * W^X: the kernel maps each ELF LOAD segment with page granularity.
+     * Page-align the section boundaries so the executable segment cannot
+     * share a 4 KiB page with writable data (which would force either RWX
+     * or a broken segment permission).
+     */
+    .rodata : ALIGN(4096) { *(.rodata*) }
+    .data   : ALIGN(4096) { *(.data*)   }
     .got    : ALIGN(8) { *(.got*)    }
 
-    .bss (NOLOAD) : ALIGN(8) {
+    .bss (NOLOAD) : ALIGN(4096) {
         __bss_start = .;
         *(.bss*)
         *(COMMON)

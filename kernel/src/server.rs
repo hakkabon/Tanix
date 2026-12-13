@@ -464,8 +464,8 @@ pub fn spawn_by_name_as_locked(name: &str, parent: TaskId, authority: u8) -> Res
     // ── Phase 6: per-task address space ─────────────────────────────────────
     // Clone the kernel's identity map (all of it EL1-only) and open up
     // exactly what this server may touch at EL0:
-    //   • its own region: image + bootinfo page (RWX for now; RO-for-text
-    //     is a later tightening),
+    //   • its own region: code RX, rodata RO, data/bss + bootinfo page RW
+    //     (W^X — no user page is ever writable and executable),
     //   • the top 4 KiB of its user stack — the rest of the stack window is
     //     faulted in page-by-page as it grows down (Phase 19),
     //   • Phase 19: device windows are no longer granted here — servers
@@ -485,13 +485,33 @@ pub fn spawn_by_name_as_locked(name: &str, parent: TaskId, authority: u8) -> Res
     );
     let stack_window_base = boot_page + PAGE_SIZE;
     unsafe {
-        page_table::map_user_pages(ttbr0, base, boot_page - base, page_table::FLAGS_USER_RWX);
-        page_table::map_user_pages(ttbr0, boot_page, PAGE_SIZE, page_table::FLAGS_USER_RWX);
+        // Every image page starts as EL0 data (RW, UXN), then the loader's
+        // page-aligned ranges narrow it: executable segments become RX
+        // (read-only), read-only segments become RO.  BSS and the bootinfo
+        // page stay RW; none of them are executable.
+        page_table::map_user_pages(ttbr0, base, boot_page - base, page_table::FLAGS_USER_RW);
+        if img.text_end > img.text_start {
+            page_table::map_user_pages(
+                ttbr0,
+                img.text_start,
+                img.text_end - img.text_start,
+                page_table::FLAGS_USER_RX,
+            );
+        }
+        if img.rodata_end > img.rodata_start {
+            page_table::map_user_pages(
+                ttbr0,
+                img.rodata_start,
+                img.rodata_end - img.rodata_start,
+                page_table::FLAGS_USER_RO,
+            );
+        }
+        page_table::map_user_pages(ttbr0, boot_page, PAGE_SIZE, page_table::FLAGS_USER_RW);
         page_table::map_user_pages(
             ttbr0,
             stack_window_base + USER_STACK_SIZE - PAGE_SIZE,
             PAGE_SIZE,
-            page_table::FLAGS_USER_RWX,
+            page_table::FLAGS_USER_RW,
         );
         // `display` (legacy, `virt` only) probes the virtio-mmio window with
         // fixed build-time addresses and never asks for it — keep the
@@ -506,6 +526,19 @@ pub fn spawn_by_name_as_locked(name: &str, parent: TaskId, authority: u8) -> Res
                 page_table::FLAGS_USER_DEVICE,
             );
         }
+    }
+
+    // Debug builds audit the finished address space: no EL0 page may be
+    // writable and executable, and EL0 code must be PXN at EL1.
+    #[cfg(debug_assertions)]
+    {
+        let (code, data) = unsafe { page_table::audit_user_wx(ttbr0) };
+        log::debug!(
+            "server '{}': W^X audit — {} EL0 code page(s), {} EL0 data page(s)",
+            name,
+            code,
+            data
+        );
     }
 
     let kernel_stack_top = base + ram_size;

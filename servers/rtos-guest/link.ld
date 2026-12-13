@@ -23,11 +23,16 @@ SECTIONS
         *(.text*)
     }
 
-    .rodata : ALIGN(8) { *(.rodata*) }
-    .data   : ALIGN(8) { *(.data*)   }
+    /*
+     * Page-align segment boundaries: the loader validates that executable,
+     * read-only and writable LOAD segments never share a 4 KiB page (W^X
+     * is expressed at page granularity when the image is mapped).
+     */
+    .rodata : ALIGN(4096) { *(.rodata*) }
+    .data   : ALIGN(4096) { *(.data*)   }
     .got    : ALIGN(8) { *(.got*)    }
 
-    .bss (NOLOAD) : ALIGN(8) {
+    .bss (NOLOAD) : ALIGN(4096) {
         __bss_start = .;
         *(.bss*)
         *(COMMON)

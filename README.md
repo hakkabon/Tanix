@@ -33,7 +33,7 @@ every push; `docs/SYSCALLS.md` tracks syscall coverage and
 | Area | Shipped capability |
 |------|--------------------|
 | Boot & machines | AArch64 `virt` boot at EL2→EL1; `sbsa-ref` EL3 monitor, TrustZone secure payload, and PSCI; UEFI/EFI handoff with ACPI (`RSDP → MADT/SPCR/MCFG`) and device-tree discovery; `qcs6490` machine target with GENI SE UART and Gunyah probe |
-| Memory | Frame allocator, 4-level page tables, demand paging, copy-on-write, lazy stack growth, and capability-gated device MMIO |
+| Memory | Frame allocator, 4-level page tables, demand paging, copy-on-write, lazy stack growth, capability-gated device MMIO, and W^X EL0 mappings (code RX, data/stack RW with UXN) |
 | Scheduling & SMP | Preemptive priority scheduler, per-CPU idle tasks, PSCI `CPU_ON`, shared runqueue, timer preemption |
 | IPC & processes | Synchronous message passing, server registry, `init`/`pm`/`mem`/`dev`/`worker` Minix-style services, per-task EL0 address spaces |
 | Devices | VirtIO-MMIO and modern VirtIO 1.0 over PCI; virtio-net, virtio-blk, virtio-gpu, virtio-tablet, and virtio-keyboard; IRQ wait and polling paths |
@@ -328,6 +328,18 @@ not just that `cargo build` exited 0.
 syscalls (all 27 have at least one in-tree caller); regenerate the raw
 data with `just syscall-coverage`. `CHANGELOG.md` records changes by
 date and area.
+
+## Memory protection
+
+Server address spaces are W^X: the ELF loader classifies each LOAD
+segment, text is mapped read-only/executable (`PXN` set, `UXN` clear),
+`.rodata` read-only/non-executable, and data, BSS and stacks read/write
+with `UXN|PXN`.  COW/zero-fill and device mappings are non-executable as
+well.  The page-table mapping helpers reject a writable+executable EL0
+descriptor, and debug builds audit every EL0 descriptor in a finished
+task table at spawn.  This guarantee covers EL0 tasks only — the kernel
+identity map that runs EL1 guests and the kernel itself remains
+executable, as noted under [Current limitations](#current-limitations).
 
 ## Current limitations
 
