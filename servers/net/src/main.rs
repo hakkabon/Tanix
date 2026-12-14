@@ -26,6 +26,7 @@ use tanix_libnet::out::OutQueue;
 use tanix_libnet::{NetStack, TcpNotify};
 use tanix_libsys::abi::BootInfo;
 use tanix_libsys::fmt::StrBuf;
+use tanix_libsys::sync::SyncUnsafeCell;
 use tanix_libsys::sys;
 
 // Slirp's guest subnet: us, and the host gateway/router.
@@ -41,9 +42,10 @@ const TCP_GO_PORT: u16 = 7778;
 // One event-loop round is 50 ms; long periods are multiples of that.
 const LOOP_MS: u64 = 50;
 
-static mut NET: NetStack = NetStack::new(MY_IP, GW_IP);
-static mut RXBUF: [u8; 1518] = [0; 1518];
-static mut ECHOBUF: [u8; 512] = [0; 512];
+// Single-threaded server state; the event loop is the only accessor.
+static NET: SyncUnsafeCell<NetStack> = SyncUnsafeCell::new(NetStack::new(MY_IP, GW_IP));
+static RXBUF: SyncUnsafeCell<[u8; 1518]> = SyncUnsafeCell::new([0; 1518]);
+static ECHOBUF: SyncUnsafeCell<[u8; 512]> = SyncUnsafeCell::new([0; 512]);
 
 /// Log a line built from static text and `push_dec32`-able numbers.
 macro_rules! klog {
@@ -138,9 +140,9 @@ pub extern "C" fn server_main(_info: *const BootInfo) -> ! {
     };
 
     unsafe {
-        NET.set_mac(net.mac);
+        (*NET.get()).set_mac(net.mac);
     }
-    let sock = unsafe { &mut *core::ptr::addr_of_mut!(NET) };
+    let sock = unsafe { &mut *NET.get() };
 
     // Socket layer up: the echo listener + both UDP endpoints.
     let mut echo_listener = sock.tcp_listen(TCP_ECHO_PORT);
@@ -191,7 +193,7 @@ pub extern "C" fn server_main(_info: *const BootInfo) -> ! {
 
         // Drain the RX ring into the stack.
         let mut q = OutQueue::new();
-        let rx = unsafe { &mut *core::ptr::addr_of_mut!(RXBUF) };
+        let rx = unsafe { &mut *RXBUF.get() };
         while let Some(n) = net.recv(rx) {
             sock.on_frame(&rx[..n], ticks, &mut q);
             flush(&mut net, &mut q);
@@ -290,7 +292,7 @@ pub extern "C" fn server_main(_info: *const BootInfo) -> ! {
                         sys::log(0, b.as_str());
                     }
                     TcpNotify::Data => {
-                        let buf = unsafe { &mut *core::ptr::addr_of_mut!(ECHOBUF) };
+                        let buf = unsafe { &mut *ECHOBUF.get() };
                         let n = sock.tcp_read(li, buf);
                         if n > 0 && sock.tcp_write(li, &buf[..n]) {
                             klog!("net: TCP_ECHO n", n);
@@ -332,7 +334,7 @@ pub extern "C" fn server_main(_info: *const BootInfo) -> ! {
                         sys::log(0, "net: TCP_ESTABLISHED out");
                     }
                     TcpNotify::Data => {
-                        let buf = unsafe { &mut *core::ptr::addr_of_mut!(ECHOBUF) };
+                        let buf = unsafe { &mut *ECHOBUF.get() };
                         let n = sock.tcp_read(idx, buf);
                         klog!("net: TCP_RX n", n);
                     }

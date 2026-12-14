@@ -16,6 +16,7 @@
 
 use super::frame::alloc_frame;
 use super::{PhysAddr, VirtAddr, PAGE_SIZE};
+use crate::sync::SyncUnsafeCell;
 
 // ── Descriptor flags ─────────────────────────────────────────────────────────
 
@@ -153,12 +154,13 @@ pub const FLAGS_USER_COW: u64 = DESC_VALID
 #[repr(C, align(4096))]
 struct ZeroPage([u8; PAGE_SIZE]);
 
-static mut ZERO_PAGE: ZeroPage = ZeroPage([0u8; PAGE_SIZE]);
+/// Read-only after boot; the frame is only ever read by COW splits.
+static ZERO_PAGE: SyncUnsafeCell<ZeroPage> = SyncUnsafeCell::new(ZeroPage([0u8; PAGE_SIZE]));
 
 /// Physical address of the shared zero page (identity-mapped in the kernel
 /// image's .bss).
 pub fn zero_page_phys() -> PhysAddr {
-    core::ptr::addr_of!(ZERO_PAGE) as PhysAddr
+    ZERO_PAGE.get() as PhysAddr
 }
 
 // ── Table type ────────────────────────────────────────────────────────────────
@@ -219,11 +221,13 @@ pub fn l3_idx(va: VirtAddr) -> usize {
 /// This is a static so it does not occupy heap space before the allocator
 /// is ready.  All other levels are allocated dynamically via the frame
 /// allocator.
-static mut KERNEL_L0: PageTable = PageTable::empty();
+/// Mutated under `FRAME_LOCK` / during single-threaded boot; mapping
+/// helpers always reach it through the raw pointer, never a `&mut static`.
+static KERNEL_L0: SyncUnsafeCell<PageTable> = SyncUnsafeCell::new(PageTable::empty());
 
 /// Return the physical address of the kernel L0 table.
 pub fn kernel_l0_phys() -> PhysAddr {
-    core::ptr::addr_of!(KERNEL_L0) as PhysAddr
+    KERNEL_L0.get() as PhysAddr
 }
 
 // ── Mapping helpers ───────────────────────────────────────────────────────────
@@ -285,7 +289,7 @@ pub unsafe fn map_page(vaddr: VirtAddr, paddr: PhysAddr, flags: u64) {
     debug_assert_eq!(paddr & (PAGE_SIZE - 1), 0, "map_page: paddr unaligned");
     assert_wx(flags);
 
-    let l0 = core::ptr::addr_of_mut!(KERNEL_L0);
+    let l0 = KERNEL_L0.get();
     let l1 = ensure_table(l0, l0_idx(vaddr));
     let l2 = ensure_table(l1, l1_idx(vaddr));
 
@@ -339,7 +343,7 @@ pub unsafe fn map_block(vaddr: VirtAddr, paddr: PhysAddr, size: usize, flags: u6
     );
     assert_wx(flags);
 
-    let l0 = core::ptr::addr_of_mut!(KERNEL_L0);
+    let l0 = KERNEL_L0.get();
     let l1 = ensure_table(l0, l0_idx(vaddr));
     let l2 = ensure_table(l1, l1_idx(vaddr));
 

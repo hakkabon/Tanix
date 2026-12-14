@@ -9,6 +9,7 @@
 pub mod abi;
 pub mod entry;
 pub mod fmt;
+pub mod sync;
 pub mod sys;
 
 #[cfg(feature = "alloc")]

@@ -25,6 +25,7 @@
 #![no_main]
 
 use core::panic::PanicInfo;
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 // ── UART ──────────────────────────────────────────────────────────────────────
 //
@@ -33,19 +34,19 @@ use core::panic::PanicInfo;
 // `sbsa-ref` (0x6000_0000).  Falls back to the original virt address if x7
 // is missing.
 
-static mut UART_BASE: usize = 0x0900_0000;
+static UART_BASE: AtomicUsize = AtomicUsize::new(0x0900_0000);
 
 fn set_uart_base(uart: u64) {
     if uart != 0 {
-        unsafe { UART_BASE = uart as usize; }
+        UART_BASE.store(uart as usize, Ordering::Relaxed);
     }
 }
 
 fn uart_dr() -> *mut u32 {
-    unsafe { (UART_BASE + 0x0000) as *mut u32 }
+    (UART_BASE.load(Ordering::Relaxed) + 0x0000) as *mut u32
 }
 fn uart_fr() -> *const u32 {
-    unsafe { (UART_BASE + 0x0018) as *const u32 }
+    (UART_BASE.load(Ordering::Relaxed) + 0x0018) as *const u32
 }
 const FR_TXFF: u32 = 1 << 5;
 

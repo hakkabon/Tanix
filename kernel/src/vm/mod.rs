@@ -167,7 +167,10 @@ impl Manager {
 
 // ── Global manager ────────────────────────────────────────────────────────────
 
-static mut VM_MANAGER: Manager = Manager::new();
+/// Owned by the single-CPU boot/VM path: VMs are created and entered from
+/// the boot context or the guest-exit handler, never concurrently.
+static VM_MANAGER: crate::sync::SyncUnsafeCell<Manager> =
+    crate::sync::SyncUnsafeCell::new(Manager::new());
 
 /// Create and load a VM.  Returns its handle.
 ///
@@ -181,17 +184,17 @@ pub unsafe fn create_vm(
     hv: &mut dyn Hypervisor,
     boot: [u64; 2],
 ) -> Result<VmHandle, HvError> {
-    (*core::ptr::addr_of_mut!(VM_MANAGER)).create_and_load(name, image, ram_pages, boot, hv)
+    (*VM_MANAGER.get()).create_and_load(name, image, ram_pages, boot, hv)
 }
 
 /// Start a VM: runs its first vCPU, returns after it exits.
 pub unsafe fn start_vm(handle: VmHandle, hv: &mut dyn Hypervisor) -> Result<(), HvError> {
-    (*core::ptr::addr_of_mut!(VM_MANAGER)).start(handle, hv)
+    (*VM_MANAGER.get()).start(handle, hv)
 }
 
 /// Resume a VM that previously exited.  Returns after its next exit.
 pub unsafe fn resume_vm(handle: VmHandle, hv: &mut dyn Hypervisor) -> Result<(), HvError> {
-    (*core::ptr::addr_of_mut!(VM_MANAGER)).resume(handle, hv)
+    (*VM_MANAGER.get()).resume(handle, hv)
 }
 
 /// Address of the guest-facing yield entry point (bare-metal backend).

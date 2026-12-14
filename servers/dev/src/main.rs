@@ -18,16 +18,17 @@ use tanix_libsys::abi::{
 };
 use tanix_libsys::fmt::StrBuf;
 use tanix_libsys::sys;
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 /// PL011 base — resolved once via the MMIO capability (0 until map_cap).
-static mut UART0: usize = 0;
+static UART0: AtomicUsize = AtomicUsize::new(0);
 
 const UART_DR_OFF: usize = 0x000;
 const UART_FR_OFF: usize = 0x018;
 const FR_TXFF: u32 = 1 << 5;
 
 fn putc(c: u8) {
-    let base = unsafe { UART0 };
+    let base = UART0.load(Ordering::Relaxed);
     if base == 0 {
         return;
     }
@@ -44,7 +45,7 @@ fn puts(s: &str) {
 
 /// Deepest stack pointer reached by `deep` (the fault resolver's
 /// high-water mark for the lazy-stack demo).
-static mut DEEPEST_SP: usize = usize::MAX;
+static DEEPEST_SP: AtomicUsize = AtomicUsize::new(usize::MAX);
 
 /// Bounded deep recursion: descends until SP has dropped `target` bytes
 /// below the caller's SP (each frame is ≥ 64 B, so this always crosses
@@ -54,13 +55,9 @@ static mut DEEPEST_SP: usize = usize::MAX;
 fn deep(depth: usize, target: usize, cap: usize) -> usize {
     let sp: usize;
     unsafe { core::arch::asm!("mov {}, sp", out(reg) sp) };
-    unsafe {
-        if sp < DEEPEST_SP {
-            DEEPEST_SP = sp;
-        }
-        if depth >= cap || DEEPEST_SP <= target {
-            return 0x19;
-        }
+    DEEPEST_SP.fetch_min(sp, Ordering::Relaxed);
+    if depth >= cap || DEEPEST_SP.load(Ordering::Relaxed) <= target {
+        return 0x19;
     }
     let mut frame_marker = [0u8; 64];
     frame_marker[0] = depth as u8;
@@ -85,7 +82,7 @@ pub extern "C" fn server_main(_info: *const BootInfo) -> ! {
     if uart == 0 {
         sys::log(2, "dev: no UART capability granted");
     } else {
-        unsafe { UART0 = uart };
+        UART0.store(uart, Ordering::Relaxed);
         let _ = sys::log(0, "dev: UART mapped via cap 0");
         puts("\r\ndev(UART-cap): console backing window is capability-granted\r\n");
         // Exercise the M_DEV_WRITE service through the new window.
@@ -98,7 +95,7 @@ pub extern "C" fn server_main(_info: *const BootInfo) -> ! {
     // of the 16 KiB stack window — and report the actual drop.
     let start = sp_now();
     let _ = deep(0, start - 10 * 1024, 512);
-    let deepest = unsafe { DEEPEST_SP };
+    let deepest = DEEPEST_SP.load(Ordering::Relaxed);
     let grown = start.saturating_sub(deepest) / 1024;
     {
         let mut b = StrBuf::new();

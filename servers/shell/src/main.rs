@@ -17,6 +17,8 @@ use tanix_libsys::abi::{
     BootInfo, Message, M_ANY, M_DISPLAY_GET_KEYS, M_DISPLAY_KEYS_REPLY, M_RAMFS_READ,
     M_RAMFS_READDIR, M_RAMFS_READDIR_REPLY, M_RAMFS_READ_REPLY,
 };
+use core::sync::atomic::{AtomicI32, Ordering};
+use tanix_libsys::sync::SyncUnsafeCell;
 use tanix_libsys::sys;
 use tanix_libtanix_ui::Window;
 
@@ -61,8 +63,8 @@ const KEY_BACKSPACE: u16 = 14;
 const KEY_LSHIFT: u16 = 42;
 const KEY_RSHIFT: u16 = 54;
 
-static mut DISPLAY: i32 = -1;
-static mut RAMFS: i32 = -1;
+static DISPLAY: AtomicI32 = AtomicI32::new(-1);
+static RAMFS: AtomicI32 = AtomicI32::new(-1);
 
 /// RPC helper: send + wait for the reply.  The receiver always replies.
 fn rpc(dst: u32, mtype: u32, data: &[u32]) -> Message {
@@ -82,54 +84,67 @@ fn rpc(dst: u32, mtype: u32, data: &[u32]) -> Message {
 }
 
 fn get_keys() -> Message {
-    let d = unsafe { DISPLAY } as u32;
+    let d = DISPLAY.load(Ordering::Relaxed) as u32;
     rpc(d, M_DISPLAY_GET_KEYS, &[])
 }
 
 // ── Terminal ──────────────────────────────────────────────────────────────────
 
-static mut GRID: [[u8; COLS]; ROWS] = [[0; COLS]; ROWS];
-static mut ROW: usize = 0;
-static mut COL: usize = 0;
-static mut INPUT: [u8; 64] = [0; 64];
-static mut INPUT_LEN: usize = 0;
-static mut SHIFT: bool = false;
-static mut DIRTY: bool = false;
-
-fn scroll() {
-    unsafe {
-        for r in 0..ROWS - 1 {
-            GRID[r] = GRID[r + 1];
-        }
-        GRID[ROWS - 1] = [0; COLS];
-    }
+/// All terminal state under one cell: the shell is a single-threaded task,
+/// and grouping it makes the borrow of the input line and the grid explicit.
+struct Term {
+    grid: [[u8; COLS]; ROWS],
+    row: usize,
+    col: usize,
+    input: [u8; 64],
+    input_len: usize,
+    shift: bool,
+    dirty: bool,
 }
 
-fn newline() {
-    unsafe {
-        ROW += 1;
-        COL = 0;
-        if ROW >= ROWS {
-            scroll();
-            ROW = ROWS - 1;
-        }
-        DIRTY = true;
+static TERM: SyncUnsafeCell<Term> = SyncUnsafeCell::new(Term {
+    grid: [[0; COLS]; ROWS],
+    row: 0,
+    col: 0,
+    input: [0; 64],
+    input_len: 0,
+    shift: false,
+    dirty: false,
+});
+
+fn term() -> &'static mut Term {
+    unsafe { &mut *TERM.get() }
+}
+
+fn scroll(t: &mut Term) {
+    for r in 0..ROWS - 1 {
+        t.grid[r] = t.grid[r + 1];
     }
+    t.grid[ROWS - 1] = [0; COLS];
+}
+
+fn newline(t: &mut Term) {
+    t.row += 1;
+    t.col = 0;
+    if t.row >= ROWS {
+        scroll(t);
+        t.row = ROWS - 1;
+    }
+    t.dirty = true;
 }
 
 fn putc(c: u8) {
-    unsafe {
-        if c == b'\n' {
-            newline();
-            return;
-        }
-        if COL >= COLS {
-            newline();
-        }
-        GRID[ROW][COL] = c;
-        COL += 1;
-        DIRTY = true;
+    let t = term();
+    if c == b'\n' {
+        newline(t);
+        return;
     }
+    if t.col >= COLS {
+        newline(t);
+    }
+    t.grid[t.row][t.col] = c;
+    t.col += 1;
+    t.dirty = true;
 }
 
 fn puts(s: &str) {
@@ -144,29 +159,20 @@ fn putln(s: &str) {
 }
 
 fn clear() {
-    unsafe {
-        GRID = [[0; COLS]; ROWS];
-        ROW = 0;
-        COL = 0;
-        INPUT_LEN = 0;
-        DIRTY = true;
-    }
+    let t = term();
+    t.grid = [[0; COLS]; ROWS];
+    t.row = 0;
+    t.col = 0;
+    t.input_len = 0;
+    t.dirty = true;
 }
 
 /// Redraw the whole grid (all rows are local canvas ops; one flush per
 /// change).
 fn repaint(win: &mut Window) {
     win.clear(BG);
-    // Snapshot the grid (raw copy avoids the shared-reference-to-static
-    // lint), then draw each row as a string.
-    let mut grid = [[0u8; COLS]; ROWS];
-    unsafe {
-        core::ptr::copy_nonoverlapping(
-            core::ptr::addr_of!(GRID) as *const u8,
-            grid.as_mut_ptr() as *mut u8,
-            COLS * ROWS,
-        );
-    }
+    // Snapshot the grid, then draw each row as a string.
+    let grid = term().grid;
     for (r, row) in grid.iter().enumerate() {
         let mut end = COLS;
         while end > 0 && row[end - 1] == 0 {
@@ -182,7 +188,10 @@ fn repaint(win: &mut Window) {
         win.draw_text(MX, MY + (r as i32) * CELL_H as i32, 2, FG, s);
     }
     // Cursor: a dim underline block at the current cell.
-    let (col, row) = unsafe { (COL, ROW) };
+    let (col, row) = {
+        let t = term();
+        (t.col, t.row)
+    };
     win.fill_rect(
         MX + col as i32 * CELL_W as i32,
         MY + row as i32 * CELL_H as i32 + CELL_H as i32 - 2,
@@ -190,7 +199,7 @@ fn repaint(win: &mut Window) {
         2,
         DIM,
     );
-    unsafe { DIRTY = false };
+    term().dirty = false;
     win.flush();
 }
 
@@ -220,7 +229,7 @@ fn normalize(p: &str) -> &str {
 
 fn cmd_ls(dir: &str) {
     let dir = normalize(dir);
-    let ramfs = unsafe { RAMFS } as u32;
+    let ramfs = RAMFS.load(Ordering::Relaxed) as u32;
     let mut offset = 0u32;
     let mut count = 0u32;
     loop {
@@ -274,7 +283,7 @@ fn cmd_cat(path: &str) {
         putln("cat: usage: cat <file>");
         return;
     }
-    let ramfs = unsafe { RAMFS } as u32;
+    let ramfs = RAMFS.load(Ordering::Relaxed) as u32;
     let mut offset = 0u32;
     loop {
         let mut data = [0u32; 8];
@@ -362,11 +371,9 @@ fn prompt() {
 pub extern "C" fn server_main(_info: *const BootInfo) -> ! {
     sys::log(0, "shell: up");
 
-    unsafe {
-        DISPLAY = sys::who("display");
-        RAMFS = sys::who("ramfs");
-    }
-    if unsafe { DISPLAY < 0 || RAMFS < 0 } {
+    DISPLAY.store(sys::who("display"), Ordering::Relaxed);
+    RAMFS.store(sys::who("ramfs"), Ordering::Relaxed);
+    if DISPLAY.load(Ordering::Relaxed) < 0 || RAMFS.load(Ordering::Relaxed) < 0 {
         sys::log(1, "shell: display or ramfs not found — idling");
         loop {
             let _ = sys::receive(M_ANY);
@@ -404,7 +411,7 @@ pub extern "C" fn server_main(_info: *const BootInfo) -> ! {
             let value = (pair & 0xFFFF) as u16;
             match code {
                 KEY_LSHIFT | KEY_RSHIFT => {
-                    unsafe { SHIFT = value == 1 };
+                    term().shift = value == 1;
                     continue;
                 }
                 _ => {}
@@ -414,30 +421,33 @@ pub extern "C" fn server_main(_info: *const BootInfo) -> ! {
             }
             match code {
                 KEY_ENTER => {
-                    let mut line = [0u8; 64];
-                    let n = unsafe { INPUT_LEN }.min(63);
-                    line[..n].copy_from_slice(&unsafe { INPUT }[..n]);
+                    let (n, line) = {
+                        let t = term();
+                        let n = t.input_len.min(63);
+                        let mut line = [0u8; 64];
+                        line[..n].copy_from_slice(&t.input[..n]);
+                        t.input_len = 0;
+                        (n, line)
+                    };
                     putc(b'\n');
                     let s = core::str::from_utf8(&line[..n]).unwrap_or("");
-                    unsafe { INPUT_LEN = 0 };
                     dispatch(s);
                     prompt();
                 }
                 KEY_BACKSPACE => {
-                    unsafe {
-                        if INPUT_LEN > 0 {
-                            INPUT_LEN -= 1;
-                            if COL > 0 {
-                                COL -= 1;
-                                GRID[ROW][COL] = 0;
-                                DIRTY = true;
-                            }
+                    let t = term();
+                    if t.input_len > 0 {
+                        t.input_len -= 1;
+                        if t.col > 0 {
+                            t.col -= 1;
+                            t.grid[t.row][t.col] = 0;
+                            t.dirty = true;
                         }
                     }
                 }
                 _ => {
                     let c = if (code as usize) < KEYMAP.len() {
-                        if unsafe { SHIFT } {
+                        if term().shift {
                             KEYMAP[code as usize].1
                         } else {
                             KEYMAP[code as usize].0
@@ -446,10 +456,11 @@ pub extern "C" fn server_main(_info: *const BootInfo) -> ! {
                         0
                     };
                     if c != 0 {
-                        unsafe {
-                            if INPUT_LEN < 63 {
-                                INPUT[INPUT_LEN] = c;
-                                INPUT_LEN += 1;
+                        {
+                            let t = term();
+                            if t.input_len < 63 {
+                                t.input[t.input_len] = c;
+                                t.input_len += 1;
                             }
                         }
                         putc(c);
@@ -457,7 +468,7 @@ pub extern "C" fn server_main(_info: *const BootInfo) -> ! {
                 }
             }
         }
-        if unsafe { DIRTY } {
+        if term().dirty {
             repaint(&mut win);
         }
     }

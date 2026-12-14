@@ -21,13 +21,18 @@
 //! Everything is read through the system table after the kernel's own MMU
 //! table is up, so firmware memory stays mapped by the identity map.
 
-use core::ptr::{read_volatile, write_volatile};
+use core::ptr::read_volatile;
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 /// Stash slot written by `_start` (assembly) at EL2/EL1 entry: the EFI
-/// system table pointer, or 0 when booted with `-kernel`.  Lives in `.data`
-/// (not BSS — BSS is zeroed after `_start` has already written it).
+/// system table pointer, or 0 when booted with `-kernel`.
+///
+/// The explicit `.data` placement is required: `_start` writes this before
+/// `kmain_entry` zeroes `.bss`, so a BSS-resident slot would lose the
+/// firmware handoff.  Single-threaded boot — relaxed accesses suffice.
 #[no_mangle]
-pub static mut EFI_SYSTAB: usize = 0;
+#[link_section = ".data"]
+pub static EFI_SYSTAB: AtomicUsize = AtomicUsize::new(0);
 
 /// What the kernel needs to know about a firmware boot.
 #[derive(Clone, Copy, Debug)]
@@ -70,7 +75,7 @@ const ST_SIG: u64 = 0x5459_5353_5F49_4249; // 'I''B''I'' ''S''Y''S''T''E''M' lit
 /// Called before anything else in `kmain` (before the UART is up, so no
 /// logging here — the caller logs).
 pub fn handoff() -> EfiHandoff {
-    let systab = unsafe { EFI_SYSTAB };
+    let systab = EFI_SYSTAB.load(Ordering::Relaxed);
     if systab == 0 {
         return EfiHandoff {
             booted_from_efi: false,
@@ -136,7 +141,5 @@ pub fn handoff() -> EfiHandoff {
 
 /// (Debug helper) record a non-EFI boot explicitly.
 pub fn mark_direct_boot() {
-    unsafe {
-        write_volatile(&raw mut EFI_SYSTAB, 0);
-    }
+    EFI_SYSTAB.store(0, Ordering::Relaxed);
 }

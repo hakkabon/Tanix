@@ -29,7 +29,7 @@
 
 use super::{BootInfo, PendingSend, StagedSend, TaskId, TaskState, M_ANY};
 use crate::mem::PAGE_SIZE;
-use crate::sync::SpinLock;
+use crate::sync::{SpinLock, SyncUnsafeCell};
 
 /// Guards the entire scheduler state (task table, states, `woken`).
 ///
@@ -679,16 +679,21 @@ impl Scheduler {
 
 // ── Global scheduler instance ─────────────────────────────────────────────────
 
-pub(crate) static mut SCHEDULER: Scheduler = Scheduler::new();
+pub(crate) static SCHEDULER: SyncUnsafeCell<Scheduler> = SyncUnsafeCell::new(Scheduler::new());
 
+/// Global scheduler access.
+///
+/// # Safety (of the returned reference)
+/// Every caller must be in a context where the scheduler lock is held, or
+/// be the single-threaded boot path before secondaries start.
 pub(crate) fn scheduler() -> &'static mut Scheduler {
-    unsafe { &mut *core::ptr::addr_of_mut!(SCHEDULER) }
+    unsafe { &mut *SCHEDULER.get() }
 }
 
 pub fn spawn_task(name: &str, entry: usize, stack_top: usize) -> Option<TaskId> {
     let lock = sched_lock();
     lock.lock();
-    let r = unsafe { (*core::ptr::addr_of_mut!(SCHEDULER)).spawn(name, entry, stack_top) };
+    let r = unsafe { (*SCHEDULER.get()).spawn(name, entry, stack_top) };
     lock.unlock();
     r
 }
@@ -698,7 +703,7 @@ pub fn spawn_server(name: &str, entry: usize, stack_top: usize, boot: BootInfo) 
     let lock = sched_lock();
     lock.lock();
     let r = unsafe {
-        (*core::ptr::addr_of_mut!(SCHEDULER)).spawn_with_boot(name, entry, stack_top, boot)
+        (*SCHEDULER.get()).spawn_with_boot(name, entry, stack_top, boot)
     };
     lock.unlock();
     r
@@ -756,7 +761,7 @@ pub(crate) unsafe fn spawn_server_user_locked(
     authority: u8,
 ) -> Option<TaskId> {
     unsafe {
-        (*core::ptr::addr_of_mut!(SCHEDULER)).spawn_user(
+        (*SCHEDULER.get()).spawn_user(
             name,
             entry,
             ttbr0,
@@ -777,21 +782,21 @@ pub(crate) unsafe fn spawn_server_user_locked(
 pub fn add_idle(cpu: usize) -> usize {
     let lock = sched_lock();
     lock.lock();
-    let idx = unsafe { (*core::ptr::addr_of_mut!(SCHEDULER)).add_idle(cpu) };
+    let idx = unsafe { (*SCHEDULER.get()).add_idle(cpu) };
     lock.unlock();
     idx
 }
 
 /// Id of the currently running task (0 = kernel boot context).
 pub fn current_id() -> TaskId {
-    unsafe { (*core::ptr::addr_of_mut!(SCHEDULER)).current_id() }
+    unsafe { (*SCHEDULER.get()).current_id() }
 }
 
 /// Task-control authority of the currently running task (0 for kernel
 /// contexts and unprivileged tasks).  Valid while `SCHED_LOCK` is held.
 pub fn current_authority() -> u8 {
     unsafe {
-        (*core::ptr::addr_of!(SCHEDULER)).tasks[crate::smp::current_idx()]
+        (*SCHEDULER.get()).tasks[crate::smp::current_idx()]
             .as_ref()
             .map(|t| t.authority)
             .unwrap_or(0)
@@ -803,7 +808,7 @@ pub fn current_authority() -> u8 {
 /// `SCHED_LOCK` is held.
 pub fn find_live_task(name: &str) -> Option<TaskId> {
     unsafe {
-        (*core::ptr::addr_of!(SCHEDULER))
+        (*SCHEDULER.get())
             .tasks
             .iter()
             .flatten()
@@ -822,7 +827,7 @@ pub fn find_live_task(name: &str) -> Option<TaskId> {
 /// `SCHED_LOCK` is held.
 pub fn image_region_quiesced(name: &str) -> bool {
     unsafe {
-        (*core::ptr::addr_of!(SCHEDULER))
+        (*SCHEDULER.get())
             .tasks
             .iter()
             .flatten()
@@ -836,7 +841,7 @@ pub fn image_region_quiesced(name: &str) -> bool {
 /// bounds.
 pub fn current_image_range() -> (usize, usize) {
     unsafe {
-        let sched = &*core::ptr::addr_of!(SCHEDULER);
+        let sched = &*SCHEDULER.get();
         sched.tasks[crate::smp::current_idx()]
             .as_ref()
             .map(|t| (t.image_base, t.image_end))
@@ -851,7 +856,7 @@ pub fn current_image_range() -> (usize, usize) {
 /// allocated frames into the caller's address space.
 pub fn current_ttbr0() -> u64 {
     unsafe {
-        let sched = &*core::ptr::addr_of!(SCHEDULER);
+        let sched = &*SCHEDULER.get();
         sched.tasks[crate::smp::current_idx()]
             .as_ref()
             .map(|t| t.ttbr0)
@@ -867,7 +872,7 @@ pub fn push_region_for(id: TaskId, kind: u8, base: usize, pages: usize) -> bool 
         return false;
     }
     unsafe {
-        let sched = &mut *core::ptr::addr_of_mut!(SCHEDULER);
+        let sched = &mut *SCHEDULER.get();
         let task = match sched.task_by_id_mut(id) {
             Some(t) => t,
             None => return false,
@@ -896,7 +901,7 @@ pub fn push_current_region(kind: u8, base: usize, pages: usize) -> bool {
         return false;
     }
     unsafe {
-        let sched = &mut *core::ptr::addr_of_mut!(SCHEDULER);
+        let sched = &mut *SCHEDULER.get();
         let idx = crate::smp::current_idx();
         let task = match sched.tasks[idx].as_mut() {
             Some(t) => t,
@@ -922,7 +927,7 @@ pub fn push_current_region(kind: u8, base: usize, pages: usize) -> bool {
 /// `SCHED_LOCK`).
 pub fn current_regions() -> [TaskRegion; TASK_REGIONS] {
     unsafe {
-        let sched = &*core::ptr::addr_of!(SCHEDULER);
+        let sched = &*SCHEDULER.get();
         sched.tasks[crate::smp::current_idx()]
             .as_ref()
             .map(|t| t.regions)
@@ -935,7 +940,7 @@ pub fn set_task_priority(id: TaskId, priority: u8) {
     let lock = sched_lock();
     lock.lock();
     unsafe {
-        (*core::ptr::addr_of_mut!(SCHEDULER)).set_priority(id, priority);
+        (*SCHEDULER.get()).set_priority(id, priority);
     }
     lock.unlock();
 }
@@ -943,7 +948,7 @@ pub fn set_task_priority(id: TaskId, priority: u8) {
 /// Lock-held variant of `set_task_priority` (Phase 11): the spawn path
 /// inside the syscall dispatcher already holds `SCHED_LOCK`.
 pub unsafe fn set_task_priority_locked(id: TaskId, priority: u8) {
-    (*core::ptr::addr_of_mut!(SCHEDULER)).set_priority(id, priority);
+    (*SCHEDULER.get()).set_priority(id, priority);
 }
 
 /// Core of every preemptive reschedule: if the current task is runnable
@@ -969,7 +974,7 @@ pub unsafe fn set_task_priority_locked(id: TaskId, priority: u8) {
 /// (`context_switch_unlock`); when no switch happens the lock stays held
 /// and the caller unlocks.  On return, the lock is *never* held.
 unsafe fn switch_best(strict: bool) -> bool {
-    let sched = &mut *core::ptr::addr_of_mut!(SCHEDULER);
+    let sched = &mut *SCHEDULER.get();
     let cpu = crate::smp::cpu_index();
     let cur = crate::smp::current_idx();
     if cur == 0 {
@@ -1028,7 +1033,7 @@ unsafe fn switch_best(strict: bool) -> bool {
 /// `SCHED_LOCK` must be held, `to` must already be `Running` with
 /// `smp::set_current(to)` done, and `from`/`to` must be valid slots.
 pub(crate) unsafe fn switch_unlock(lock: *const SpinLock, from: usize, to: usize) {
-    let sched = &mut *core::ptr::addr_of_mut!(SCHEDULER);
+    let sched = &mut *SCHEDULER.get();
     let bit = 1u8 << crate::smp::cpu_index();
     if let Some(t) = sched.tasks[to].as_mut() {
         t.ttbr_cpus |= bit;
@@ -1073,7 +1078,7 @@ unsafe fn reap_previous_switch(sched: &mut Scheduler) {
 /// # Safety
 /// `SCHED_LOCK` must be held.
 pub(crate) unsafe fn reap_previous_switch_locked() {
-    reap_previous_switch(&mut *core::ptr::addr_of_mut!(SCHEDULER));
+    reap_previous_switch(&mut *SCHEDULER.get());
 }
 
 /// Wake every task whose `SYS_SLEEP` deadline has passed.  Returns whether
@@ -1090,7 +1095,7 @@ pub(crate) unsafe fn reap_previous_switch_locked() {
 /// # Safety
 /// Called from `irq_handler` with `SCHED_LOCK` held (interrupts masked).
 pub unsafe fn wake_sleepers() -> bool {
-    let sched = &mut *core::ptr::addr_of_mut!(SCHEDULER);
+    let sched = &mut *SCHEDULER.get();
     let now = crate::arch::aarch64::timer::ticks();
     let mut woke = false;
     for idx in 1..sched.tasks.len() {
@@ -1133,7 +1138,7 @@ pub unsafe fn wake_sleepers() -> bool {
 pub unsafe fn tick_preempt(from_el0: bool) {
     let lock = sched_lock();
     lock.lock();
-    let sched = &mut *core::ptr::addr_of_mut!(SCHEDULER);
+    let sched = &mut *SCHEDULER.get();
     reap_previous_switch(sched);
     let cpu = crate::smp::cpu_index();
     let cur = crate::smp::current_idx();
@@ -1220,7 +1225,7 @@ pub unsafe fn yield_cpu() {
 /// Called from the syscall dispatcher (EL1, interrupts masked, `SCHED_LOCK`
 /// held).
 pub unsafe fn reschedule() -> bool {
-    let sched = &mut *core::ptr::addr_of_mut!(SCHEDULER);
+    let sched = &mut *SCHEDULER.get();
     reap_previous_switch(sched);
     let cpu = crate::smp::cpu_index();
     let Some(wslot) = sched.take_woken() else {
@@ -1269,7 +1274,7 @@ pub unsafe fn reschedule() -> bool {
 pub fn current_name() -> &'static str {
     // SAFETY: the scheduler's static task table lives for the whole program.
     unsafe {
-        let sched = &*core::ptr::addr_of!(SCHEDULER);
+        let sched = &*SCHEDULER.get();
         let name = sched.current_name();
         // Tasks store their names inline in the static table, so the slice
         // is 'static in practice.  Re-slice from the static to keep lifetimes
@@ -1283,7 +1288,7 @@ pub fn current_name() -> &'static str {
 /// Look up a task's name by id.
 pub fn task_name(id: TaskId) -> Option<&'static str> {
     unsafe {
-        let sched = &*core::ptr::addr_of!(SCHEDULER);
+        let sched = &*SCHEDULER.get();
         let t = sched.task_by_id(id)?;
         Some(core::str::from_utf8_unchecked(
             core::ptr::addr_of!(t.name).as_ref().unwrap(),
@@ -1321,7 +1326,7 @@ pub fn kill_task(id: TaskId) -> bool {
 /// leave that CPU walking freed frames (a use-after-free) — the pre-fix
 /// bug hit any kill of a task running on another core.
 pub unsafe fn kill_task_locked(id: TaskId) -> bool {
-    let sched = &mut *core::ptr::addr_of_mut!(SCHEDULER);
+    let sched = &mut *SCHEDULER.get();
     let t = match sched.task_by_id_mut(id) {
         Some(t) => t,
         None => return false,
@@ -1360,7 +1365,7 @@ pub fn exit_current() -> ! {
     let lock = sched_lock();
     lock.lock();
     unsafe {
-        let sched = &mut *core::ptr::addr_of_mut!(SCHEDULER);
+        let sched = &mut *SCHEDULER.get();
         reap_previous_switch(sched);
         let cpu = crate::smp::cpu_index();
         let idx = crate::smp::current_idx();
@@ -1394,7 +1399,7 @@ pub fn exit_current() -> ! {
 pub unsafe fn enter() {
     let lock = sched_lock();
     lock.lock();
-    let sched = &mut *core::ptr::addr_of_mut!(SCHEDULER);
+    let sched = &mut *SCHEDULER.get();
     reap_previous_switch(sched);
     let cpu = crate::smp::cpu_index();
     let idle = crate::smp::idle_slot(cpu);
@@ -1429,7 +1434,7 @@ pub unsafe fn enter() {
 pub unsafe fn schedule() {
     let lock = sched_lock();
     lock.lock();
-    let sched = &mut *core::ptr::addr_of_mut!(SCHEDULER);
+    let sched = &mut *SCHEDULER.get();
     reap_previous_switch(sched);
     let cpu = crate::smp::cpu_index();
 
@@ -1494,7 +1499,7 @@ extern "C" {
 /// a parked core would otherwise sleep forever even though a task became
 /// runnable; its idle loop then re-locks and re-picks.
 pub unsafe fn poke_idle_secondaries() {
-    let sched = &mut *core::ptr::addr_of_mut!(SCHEDULER);
+    let sched = &mut *SCHEDULER.get();
     for cpu in 1..crate::smp::MAX_CPUS {
         if !crate::smp::is_online(cpu) {
             continue;
@@ -1557,7 +1562,7 @@ pub unsafe fn secondary_enter(cpu: usize) -> ! {
     loop {
         let lock = sched_lock();
         lock.lock();
-        let sched = &mut *core::ptr::addr_of_mut!(SCHEDULER);
+        let sched = &mut *SCHEDULER.get();
         reap_previous_switch(sched);
         let next = sched.pick_next(cpu);
         if next != idle {

@@ -9,7 +9,7 @@
 use core::mem::size_of;
 
 use crate::virtio::{Device, VirtQueue};
-use tanix_libsys::{fmt::StrBuf, sys};
+use tanix_libsys::{fmt::StrBuf, sync::SyncUnsafeCell, sys};
 
 pub const DEVICE_ID_GPU: u32 = 16;
 
@@ -153,15 +153,16 @@ impl Command {
 // GPU commands asynchronously (bottom half) and reads the command struct
 // live from guest RAM at dispatch time; stack locals that the compiler
 // overlaps across scopes get clobbered before the device reads them.
-static mut CMD_DISP_INFO: Command = Command::empty();
-static mut CMD_CREATE: Command = Command::empty();
-static mut CMD_ATTACH: Command = Command::empty();
-static mut ENTRIES: [BackingEntry; MAX_ENTRIES] =
-    [BackingEntry { addr: 0, length: 0, padding: 0 }; MAX_ENTRIES];
-static mut CMD_SET_SCANOUT: Command = Command::empty();
-static mut CMD_TRANSFER: Command = Command::empty();
-static mut CMD_FLUSH: Command = Command::empty();
-static mut RESP: [u8; 1024] = [0; 1024];
+static CMD_DISP_INFO: SyncUnsafeCell<Command> = SyncUnsafeCell::new(Command::empty());
+static CMD_CREATE: SyncUnsafeCell<Command> = SyncUnsafeCell::new(Command::empty());
+static CMD_ATTACH: SyncUnsafeCell<Command> = SyncUnsafeCell::new(Command::empty());
+static ENTRIES: SyncUnsafeCell<[BackingEntry; MAX_ENTRIES]> = SyncUnsafeCell::new(
+    [BackingEntry { addr: 0, length: 0, padding: 0 }; MAX_ENTRIES],
+);
+static CMD_SET_SCANOUT: SyncUnsafeCell<Command> = SyncUnsafeCell::new(Command::empty());
+static CMD_TRANSFER: SyncUnsafeCell<Command> = SyncUnsafeCell::new(Command::empty());
+static CMD_FLUSH: SyncUnsafeCell<Command> = SyncUnsafeCell::new(Command::empty());
+static RESP: SyncUnsafeCell<[u8; 1024]> = SyncUnsafeCell::new([0; 1024]);
 
 /// A GPU device with its control queue.
 pub struct Gpu {
@@ -226,9 +227,9 @@ impl Gpu {
 
     /// Query the display modes; returns the first enabled scanout size.
     pub fn display_info(&mut self) -> Option<DisplayMode> {
-        let cmd = unsafe { &mut *core::ptr::addr_of_mut!(CMD_DISP_INFO) };
+        let cmd = unsafe { &mut *CMD_DISP_INFO.get() };
         *cmd = Command::new(CMD_GET_DISPLAY_INFO);
-        let resp = unsafe { &mut RESP[..1024] };
+        let resp = unsafe { &mut (&mut *RESP.get())[..1024] };
         let n = self.dev.submit(&mut self.queue, &[bytes(&*cmd)], resp);
         if n < size_of::<Header>() as u32 {
             return None;
@@ -273,14 +274,14 @@ impl Gpu {
 
         // RESOURCE_CREATE_2D.
         {
-            let cmd = unsafe { &mut *core::ptr::addr_of_mut!(CMD_CREATE) };
+            let cmd = unsafe { &mut *CMD_CREATE.get() };
             *cmd = Command::new(CMD_RESOURCE_CREATE_2D);
             let create = unsafe { &mut *(bytes(&*cmd).as_ptr() as *mut ResourceCreate2d) };
             create.resource_id = 1;
             create.format = FORMAT_BGRA8888;
             create.width = width;
             create.height = height;
-            let resp = unsafe { &mut RESP[..64] };
+            let resp = unsafe { &mut (&mut *RESP.get())[..64] };
             let rc = roundtrip(&self.dev, &mut self.queue, &[bytes(&*cmd)], resp);
             if rc != Some(RESP_OK_NODATA) {
                 sys::log(1, "gpu: resource create failed");
@@ -291,12 +292,12 @@ impl Gpu {
         // RESOURCE_ATTACH_BACKING: header + one entry per 4 KiB frame,
         // sent as separate chained descriptors (the response follows).
         {
-            let cmd = unsafe { &mut *core::ptr::addr_of_mut!(CMD_ATTACH) };
+            let cmd = unsafe { &mut *CMD_ATTACH.get() };
             *cmd = Command::new(CMD_RESOURCE_ATTACH_BACKING);
             let attach = unsafe { &mut *(bytes(&*cmd).as_ptr() as *mut AttachBacking) };
             attach.resource_id = 1;
             attach.nr_entries = pages as u32;
-            let entries = unsafe { &mut ENTRIES[..pages] };
+            let entries = unsafe { &mut (&mut *ENTRIES.get())[..pages] };
             for (i, e) in entries.iter_mut().enumerate() {
                 *e = BackingEntry {
                     addr: base + (i as u64 * 4096),
@@ -304,7 +305,7 @@ impl Gpu {
                     padding: 0,
                 };
             }
-            let resp = unsafe { &mut RESP[..64] };
+            let resp = unsafe { &mut (&mut *RESP.get())[..64] };
             let rc = roundtrip(
                 &self.dev,
                 &mut self.queue,
@@ -319,13 +320,13 @@ impl Gpu {
 
         // RESOURCE_SET_SCANOUT.
         {
-            let cmd = unsafe { &mut *core::ptr::addr_of_mut!(CMD_SET_SCANOUT) };
+            let cmd = unsafe { &mut *CMD_SET_SCANOUT.get() };
             *cmd = Command::new(CMD_RESOURCE_SET_SCANOUT);
             let set = unsafe { &mut *(bytes(&*cmd).as_ptr() as *mut SetScanout) };
             set.resource_id = 1;
             set.scanout_id = 0;
             set.rect = Rect { x: 0, y: 0, width, height };
-            let resp = unsafe { &mut RESP[..64] };
+            let resp = unsafe { &mut (&mut *RESP.get())[..64] };
             let rc = roundtrip(&self.dev, &mut self.queue, &[bytes(&*cmd)], resp);
             if rc != Some(RESP_OK_NODATA) {
                 sys::log(1, "gpu: set scanout failed");
@@ -343,7 +344,7 @@ impl Gpu {
         // TRANSFER_TO_HOST_2D: the scanout displays the *host* resource
         // image; the attached guest pages only reach it via this copy.
         {
-            let cmd = unsafe { &mut *core::ptr::addr_of_mut!(CMD_TRANSFER) };
+            let cmd = unsafe { &mut *CMD_TRANSFER.get() };
             *cmd = Command::new(CMD_TRANSFER_TO_HOST_2D);
             let t = unsafe { &mut *(bytes(&*cmd).as_ptr() as *mut Transfer2d) };
             t.rect = Rect {
@@ -355,14 +356,14 @@ impl Gpu {
             t.offset = 0;
             t.resource_id = 1;
             t.padding = 0;
-            let resp = unsafe { &mut RESP[..64] };
+            let resp = unsafe { &mut (&mut *RESP.get())[..64] };
             let rc = roundtrip(&self.dev, &mut self.queue, &[bytes(&*cmd)], resp);
             if rc != Some(RESP_OK_NODATA) {
                 return None;
             }
         }
 
-        let cmd = unsafe { &mut *core::ptr::addr_of_mut!(CMD_FLUSH) };
+        let cmd = unsafe { &mut *CMD_FLUSH.get() };
         *cmd = Command::new(CMD_RESOURCE_FLUSH);
         let flush = unsafe { &mut *(bytes(&*cmd).as_ptr() as *mut Flush) };
         flush.resource_id = 1;
@@ -373,7 +374,7 @@ impl Gpu {
             width: self.width,
             height: self.height,
         };
-        let resp = unsafe { &mut RESP[..64] };
+        let resp = unsafe { &mut (&mut *RESP.get())[..64] };
         let rc = roundtrip(&self.dev, &mut self.queue, &[bytes(&*cmd)], resp);
         if rc == Some(RESP_OK_NODATA) {
             Some(())

@@ -47,7 +47,30 @@
 #![no_main]
 
 use core::arch::global_asm;
+use core::cell::UnsafeCell;
 use core::panic::PanicInfo;
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
+
+/// Interior-mutable static storage for the single-context guest.
+///
+/// The RTOS guest runs as one cooperative vCPU: its "threads" are guest
+/// context switches, never concurrent Rust execution.  `SyncUnsafeCell`
+/// keeps that state out of `static mut` while documenting the rule.
+#[repr(transparent)]
+struct SyncUnsafeCell<T: ?Sized>(UnsafeCell<T>);
+
+// SAFETY: one guest context; no synchronization is implied, the guest
+// scheduler guarantees mutual exclusion.
+unsafe impl<T: ?Sized> Sync for SyncUnsafeCell<T> {}
+
+impl<T> SyncUnsafeCell<T> {
+    const fn new(value: T) -> Self {
+        Self(UnsafeCell::new(value))
+    }
+    const fn get(&self) -> *mut T {
+        self.0.get()
+    }
+}
 
 // ── UART driver (PL011 or Qualcomm GENI SE) ──────────────────────────────────
 //
@@ -66,26 +89,24 @@ use core::panic::PanicInfo;
 /// True when the configured UART is a GENI SE (QCS6490).
 /// Inferred from the base address: GENI SE UART0 is at 0x00A9_0000, which
 /// is below any PL011 address used (0x0900_0000 or higher).
-static mut UART_IS_GENI: bool = false;
-static mut UART_BASE: usize = 0x6000_0000;
+static UART_IS_GENI: AtomicBool = AtomicBool::new(false);
+static UART_BASE: AtomicUsize = AtomicUsize::new(0x6000_0000);
 
 fn set_uart_base(uart: u64) {
     if uart != 0 {
-        unsafe {
-            UART_BASE = uart as usize;
-            // GENI SE addresses are below 0x0100_0000; PL011s are above.
-            UART_IS_GENI = (uart as usize) < 0x0100_0000;
-        }
+        UART_BASE.store(uart as usize, Ordering::Relaxed);
+        // GENI SE addresses are below 0x0100_0000; PL011s are above.
+        UART_IS_GENI.store((uart as usize) < 0x0100_0000, Ordering::Relaxed);
     }
 }
 
 // ── PL011 register helpers ────────────────────────────────────────────────────
 
 fn pl011_dr() -> *mut u32 {
-    unsafe { (UART_BASE + 0x0000) as *mut u32 }
+    (UART_BASE.load(Ordering::Relaxed) + 0x0000) as *mut u32
 }
 fn pl011_fr() -> *const u32 {
-    unsafe { (UART_BASE + 0x0018) as *const u32 }
+    (UART_BASE.load(Ordering::Relaxed) + 0x0018) as *const u32
 }
 const FR_TXFF: u32 = 1 << 5;
 
@@ -123,11 +144,11 @@ const GENI_TX_FIFO_DEPTH: u32 = 16;
 
 #[inline]
 fn geni_rd(off: usize) -> u32 {
-    unsafe { core::ptr::read_volatile((UART_BASE + off) as *const u32) }
+    unsafe { core::ptr::read_volatile((UART_BASE.load(Ordering::Relaxed) + off) as *const u32) }
 }
 #[inline]
 fn geni_wr(off: usize, val: u32) {
-    unsafe { core::ptr::write_volatile((UART_BASE + off) as *mut u32, val) }
+    unsafe { core::ptr::write_volatile((UART_BASE.load(Ordering::Relaxed) + off) as *mut u32, val) }
 }
 
 /// Wait for the GENI M-FSM to finish the previous TX, then clear the done
@@ -168,12 +189,10 @@ fn geni_putc_raw(b: u8) {
 // ── Unified putc / puts ───────────────────────────────────────────────────────
 
 fn putc(b: u8) {
-    unsafe {
-        if UART_IS_GENI {
-            geni_putc_raw(b);
-        } else {
-            pl011_putc_raw(b);
-        }
+    if UART_IS_GENI.load(Ordering::Relaxed) {
+        geni_putc_raw(b);
+    } else {
+        pl011_putc_raw(b);
     }
 }
 
@@ -223,10 +242,10 @@ fn put_u64_hex(v: u64) {
 /// The values are the register file AT THE PANIC, before any handler
 /// prologue can trample caller-saved registers.
 #[allow(dead_code)]
-static mut PANIC_REGS: [u64; 25] = [0; 25];
+static PANIC_REGS: SyncUnsafeCell<[u64; 25]> = SyncUnsafeCell::new([0; 25]);
 
 fn raw_reg_dump() {
-let regs = unsafe { PANIC_REGS.as_mut_ptr() };
+let regs = PANIC_REGS.get().cast::<u64>();
     unsafe {
         core::arch::asm!(
             // Slots: [0]SPSR [1]ELR [2]ESR [3..21]x0..x18 [22]x30
@@ -388,15 +407,33 @@ const fn msgq_zeroed() -> Msgq {
 
 // ── RTOS tables (single static, zeroed .bss; kernel pre-zeroes guest RAM) ───
 
-static mut THREADS: [Tcb; MAX_THREADS] = [tcb_zeroed(); MAX_THREADS];
-static mut CUR: i32 = -1; // current thread id; -1 = the idle thread
-static mut IDLE_JB: GuestJb = jb_zeroed();
-static mut SEM_A: Sem = sem_zeroed();
-static mut SEM_B: Sem = sem_zeroed();
-static mut MSGQ_DEMO: Msgq = msgq_zeroed();
+static THREADS: SyncUnsafeCell<[Tcb; MAX_THREADS]> =
+    SyncUnsafeCell::new([tcb_zeroed(); MAX_THREADS]);
+static CUR: AtomicI32 = AtomicI32::new(-1); // current thread id; -1 = idle
+static IDLE_JB: SyncUnsafeCell<GuestJb> = SyncUnsafeCell::new(jb_zeroed());
+static SEM_A: SyncUnsafeCell<Sem> = SyncUnsafeCell::new(sem_zeroed());
+static SEM_B: SyncUnsafeCell<Sem> = SyncUnsafeCell::new(sem_zeroed());
+static MSGQ_DEMO: SyncUnsafeCell<Msgq> = SyncUnsafeCell::new(msgq_zeroed());
 
 /// Stack pool for guest threads (8 KiB each; guest RAM is 1 MiB).
-static mut THREAD_STACKS: [u8; MAX_THREADS * 8192] = [0; MAX_THREADS * 8192];
+static THREAD_STACKS: SyncUnsafeCell<[u8; MAX_THREADS * 8192]> =
+    SyncUnsafeCell::new([0; MAX_THREADS * 8192]);
+
+fn threads() -> &'static mut [Tcb; MAX_THREADS] {
+    unsafe { &mut *THREADS.get() }
+}
+fn sem(which: usize) -> &'static mut Sem {
+    unsafe {
+        if which == 0 {
+            &mut *SEM_A.get()
+        } else {
+            &mut *SEM_B.get()
+        }
+    }
+}
+fn msgq() -> &'static mut Msgq {
+    unsafe { &mut *MSGQ_DEMO.get() }
+}
 
 // ── Thread switch — setjmp-style save/restore ────────────────────────────────
 //
@@ -456,19 +493,18 @@ extern "C" {
 /// Pick the highest-priority READY thread (strictly better than the
 /// current one), or -1 when nobody may run.
 fn pick_ready() -> i32 {
-    unsafe {
-        let me = CUR;
-        let mut best: i32 = -1;
-        let mut best_prio: u8 = 255;
-        for i in 0..MAX_THREADS {
-            let t = &THREADS[i];
-            if t.state == TS_READY && (i as i32) != me && t.prio < best_prio {
-                best = i as i32;
-                best_prio = t.prio;
-            }
+    let me = CUR.load(Ordering::Relaxed);
+    let mut best: i32 = -1;
+    let mut best_prio: u8 = 255;
+    let threads = threads();
+    for i in 0..MAX_THREADS {
+        let t = &threads[i];
+        if t.state == TS_READY && (i as i32) != me && t.prio < best_prio {
+            best = i as i32;
+            best_prio = t.prio;
         }
-        best
     }
+    best
 }
 
 /// Switch to the best ready thread, or back to the idle thread.  Never
@@ -477,11 +513,16 @@ fn dispatch() -> ! {
     let next = pick_ready();
     unsafe {
         if next >= 0 {
-            CUR = next;
-            gs_restore(&THREADS[next as usize].jb as *const GuestJb);
+            CUR.store(next, Ordering::Relaxed);
+            // Hand `gs_restore` a raw pointer: the reference must not
+            // outlive the switch into a different guest context.
+            let jb = core::ptr::addr_of!(
+                (*THREADS.get().cast::<Tcb>().add(next as usize)).jb
+            );
+            gs_restore(jb);
         } else {
-            CUR = -1;
-            gs_restore(&IDLE_JB as *const GuestJb);
+            CUR.store(-1, Ordering::Relaxed);
+            gs_restore(IDLE_JB.get());
         }
     }
 }
@@ -491,16 +532,20 @@ fn dispatch() -> ! {
 /// `gs_save` returns 1 and this function returns — the blocking call
 /// re-checks its condition in a loop.
 fn block(state: u8, wait: i32) {
-    unsafe {
-        let me = CUR as usize;
-        THREADS[me].state = state;
-        THREADS[me].wait = wait;
-        let mut jb = THREADS[me].jb;
-        let resumed = gs_save(&mut jb);
-        THREADS[me].jb = jb;
-        if resumed == 0 {
-            dispatch(); // first pass: hand the CPU away
-        }
+    let me = cur_tid();
+    {
+        let t = &mut threads()[me];
+        t.state = state;
+        t.wait = wait;
+    }
+    // Do not hold a reference into the task table across the context save:
+    // the switch may resume a different guest thread, and another accessor
+    // would then mint a second `&mut` to the same array.
+    let mut jb = threads()[me].jb;
+    let resumed = unsafe { gs_save(&mut jb) };
+    threads()[me].jb = jb;
+    if resumed == 0 {
+        dispatch(); // first pass: hand the CPU away
     }
 }
 
@@ -510,26 +555,24 @@ unsafe fn wake_waiter(waiters: &mut [i32; MAX_WAITERS], n: &mut usize) {
         let who = waiters[0];
         waiters.copy_within(1..*n, 0);
         *n -= 1;
-        THREADS[who as usize].state = TS_READY;
+        threads()[who as usize].state = TS_READY;
     }
 }
 
 fn cur_tid() -> usize {
-    unsafe { CUR as usize }
+    CUR.load(Ordering::Relaxed) as usize
 }
 
 /// k_yield: cooperative round-robin within the same/any-better priority.
 fn k_yield() {
     let me = cur_tid();
-    unsafe {
-        let mut jb = THREADS[me].jb;
-        let resumed = gs_save(&mut jb);
-        THREADS[me].jb = jb;
-        if resumed == 0 {
-            let next = pick_ready();
-            if next >= 0 {
-                dispatch(); // never returns
-            }
+    let mut jb = threads()[me].jb;
+    let resumed = unsafe { gs_save(&mut jb) };
+    threads()[me].jb = jb;
+    if resumed == 0 {
+        let next = pick_ready();
+        if next >= 0 {
+            dispatch(); // never returns
         }
     }
 }
@@ -539,33 +582,27 @@ fn k_yield() {
 /// passes.
 fn k_sleep(ms: u64) {
     let dl = cntvct() + ms.saturating_mul(ticks_per_ms());
-    unsafe {
-        THREADS[cur_tid()].deadline = dl;
-    }
+    threads()[cur_tid()].deadline = dl;
     block(TS_SLEEP, -2);
 }
 
 /// k_sem_take: block while the count is zero.
 fn k_sem_take(which: usize) {
     loop {
-        unsafe {
-            let sem = if which == 0 {
-                &mut *core::ptr::addr_of_mut!(SEM_A)
-            } else {
-                &mut *core::ptr::addr_of_mut!(SEM_B)
-            };
-            if sem.count > 0 {
-                sem.count -= 1;
+        {
+            let s = sem(which);
+            if s.count > 0 {
+                s.count -= 1;
                 return;
             }
             // Guard against waiter-list overflow before writing.
-            if sem.n_waiters >= MAX_WAITERS {
+            if s.n_waiters >= MAX_WAITERS {
                 // This should never happen with the current demo (3 threads,
                 // 2 semaphores), but panic loudly rather than corrupt memory.
                 panic!("k_sem_take: waiter overflow");
             }
-            sem.waiters[sem.n_waiters] = CUR;
-            sem.n_waiters += 1;
+            s.waiters[s.n_waiters] = CUR.load(Ordering::Relaxed);
+            s.n_waiters += 1;
         }
         block(TS_SEM, which as i32);
     }
@@ -573,15 +610,9 @@ fn k_sem_take(which: usize) {
 
 /// k_sem_give: bump the count and wake the oldest waiter.
 fn k_sem_give(which: usize) {
-    unsafe {
-        let sem = if which == 0 {
-            &mut *core::ptr::addr_of_mut!(SEM_A)
-        } else {
-            &mut *core::ptr::addr_of_mut!(SEM_B)
-        };
-        sem.count += 1;
-        wake_waiter(&mut sem.waiters, &mut sem.n_waiters);
-    }
+    let s = sem(which);
+    s.count += 1;
+    unsafe { wake_waiter(&mut s.waiters, &mut s.n_waiters) };
 }
 
 /// k_msgq_init.
@@ -615,7 +646,7 @@ fn k_msgq_put(q: *mut Msgq, data: &[u8]) {
             if mq.n_put >= MAX_WAITERS {
                 panic!("k_msgq_put: put-waiter overflow");
             }
-            mq.put_waiters[mq.n_put] = CUR;
+            mq.put_waiters[mq.n_put] = CUR.load(Ordering::Relaxed);
             mq.n_put += 1;
         }
         block(TS_PUT, 0);
@@ -640,7 +671,7 @@ fn k_msgq_get(q: *mut Msgq, out: &mut [u8]) -> usize {
             if mq.n_get >= MAX_WAITERS {
                 panic!("k_msgq_get: get-waiter overflow");
             }
-            mq.get_waiters[mq.n_get] = CUR;
+            mq.get_waiters[mq.n_get] = CUR.load(Ordering::Relaxed);
             mq.n_get += 1;
         }
         block(TS_GET, 0);
@@ -650,22 +681,21 @@ fn k_msgq_get(q: *mut Msgq, out: &mut [u8]) -> usize {
 /// k_thread_create: seed a fresh thread context (entry wrapper, private
 /// stack, x19 = thread id).
 fn k_thread_create(entry: usize, prio: u8, tid: usize) {
-    unsafe {
-        let stack_top =
-            core::ptr::addr_of!(THREAD_STACKS) as usize + tid * 8192 + 8192;
-        THREADS[tid].state = TS_READY;
-        THREADS[tid].prio = prio;
-        THREADS[tid].stack_top = stack_top;
-        THREADS[tid].wait = -1;
-        THREADS[tid].deadline = 0;
-        THREADS[tid].rounds = 0;
-        THREADS[tid].jb = GuestJb {
-            x19x28: [tid as u64, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-            fp: 0,
-            lr: entry as u64,
-            sp: stack_top as u64,
-        };
-    }
+    let stack_top =
+        core::ptr::addr_of!(THREAD_STACKS) as usize + tid * 8192 + 8192;
+    let t = &mut threads()[tid];
+    t.state = TS_READY;
+    t.prio = prio;
+    t.stack_top = stack_top;
+    t.wait = -1;
+    t.deadline = 0;
+    t.rounds = 0;
+    t.jb = GuestJb {
+        x19x28: [tid as u64, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        fp: 0,
+        lr: entry as u64,
+        sp: stack_top as u64,
+    };
 }
 
 /// Thread wrapper: every thread starts here (jb was seeded with
@@ -685,11 +715,8 @@ fn tcb_entry() -> ! {
 
 /// k_thread_exit: mark the caller exited and dispatch away.
 fn k_thread_exit() -> ! {
-    unsafe {
-        THREADS[cur_tid()].state = TS_EXIT;
-    }
-    dispatch();
-    unreachable!()
+    threads()[cur_tid()].state = TS_EXIT;
+    dispatch()
 }
 
 // ── VirtIO ring (mirrors the kernel's virtio/mod.rs layout) ──────────────────
@@ -737,8 +764,8 @@ unsafe fn vq_put_used(base: *mut u8, last_used: &mut u16, desc_idx: u16, written
     core::ptr::write_volatile(used_base.add(1), *last_used);
 }
 
-static mut LAST_AVAIL: u16 = 0;
-static mut LAST_USED: u16 = 0;
+static LAST_AVAIL: SyncUnsafeCell<u16> = SyncUnsafeCell::new(0);
+static LAST_USED: SyncUnsafeCell<u16> = SyncUnsafeCell::new(0);
 
 /// Drain the kernel's avail ring: print every Print payload and Echo it
 /// back.  Runs from the idle thread (the guest's lowest-priority work).
@@ -747,12 +774,13 @@ unsafe fn drain_virtq(base: *mut u8, tenant_id: u8) {
     loop {
         core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
         let avail_idx = vq_avail_idx(base);
-        if avail_idx == LAST_AVAIL {
+        let last_avail = *LAST_AVAIL.get();
+        if avail_idx == last_avail {
             break;
         }
-        let slot = LAST_AVAIL as usize % QUEUE_SIZE;
+        let slot = last_avail as usize % QUEUE_SIZE;
         let desc_idx = vq_avail_ring(base, slot);
-        LAST_AVAIL = LAST_AVAIL.wrapping_add(1);
+        *LAST_AVAIL.get() = last_avail.wrapping_add(1);
 
         let buf_addr = vq_desc_addr(base, desc_idx as usize);
         let buf = buf_addr as *mut u8;
@@ -778,10 +806,10 @@ unsafe fn drain_virtq(base: *mut u8, tenant_id: u8) {
             core::ptr::write_volatile(buf.add(3), 4u8);
             buf.add(4).copy_from((payload_len as u32).to_le_bytes().as_ptr(), 4);
 
-            vq_put_used(base, &mut LAST_USED, desc_idx, 8u32);
+            vq_put_used(base, &mut *LAST_USED.get(), desc_idx, 8u32);
             handled += 1;
         } else {
-            vq_put_used(base, &mut LAST_USED, desc_idx, 0u32);
+            vq_put_used(base, &mut *LAST_USED.get(), desc_idx, 0u32);
         }
         if handled >= QUEUE_SIZE {
             break; // never spin forever on a dead ring
@@ -801,7 +829,7 @@ fn producer(_tid: usize) {
     for i in 0..DEMO_MSGS {
         k_sem_take(1); // SEM_B: consumer gave us its token → next message
         let msg = [b'm', b'0' + (i % 10) as u8, 0, 0, 0, 0, 0, 0];
-        k_msgq_put(core::ptr::addr_of_mut!(MSGQ_DEMO), &msg);
+        k_msgq_put(msgq(), &msg);
         puts("[rtos] prod: put m");
         put_u32(i as u32);
         puts(" -> k_msgq\n");
@@ -817,7 +845,7 @@ fn consumer(_tid: usize) {
     let mut got = 0usize;
     while got < DEMO_MSGS {
         let mut m = [0u8; 8];
-        let n = k_msgq_get(core::ptr::addr_of_mut!(MSGQ_DEMO), &mut m);
+        let n = k_msgq_get(msgq(), &mut m);
         got += 1;
         k_sem_give(1); // SEM_B token back to the producer
         puts("[rtos] cons: got ");
@@ -857,37 +885,31 @@ fn demo_thread(tid: usize) {
 // ── Idle thread: guest tickless idle + kernel tenant yielding ────────────────
 
 fn all_threads_exited() -> bool {
-    unsafe {
-        for t in &THREADS {
-            if t.state != TS_EXIT {
-                return false;
-            }
+    for t in threads() {
+        if t.state != TS_EXIT {
+            return false;
         }
-        true
     }
+    true
 }
 
 /// Earliest sleeping thread's deadline (None if nobody sleeps).
 fn earliest_deadline() -> Option<u64> {
-    unsafe {
-        let mut dl: Option<u64> = None;
-        for t in &THREADS {
-            if t.state == TS_SLEEP {
-                dl = Some(dl.map_or(t.deadline, |d: u64| d.min(t.deadline)));
-            }
+    let mut dl: Option<u64> = None;
+    for t in threads() {
+        if t.state == TS_SLEEP {
+            dl = Some(dl.map_or(t.deadline, |d: u64| d.min(t.deadline)));
         }
-        dl
     }
+    dl
 }
 
 /// Re-ready every sleeper whose deadline has passed.
 fn wake_expired_sleepers() {
-    unsafe {
-        let now = cntvct();
-        for t in THREADS.iter_mut() {
-            if t.state == TS_SLEEP && t.deadline <= now {
-                t.state = TS_READY;
-            }
+    let now = cntvct();
+    for t in threads().iter_mut() {
+        if t.state == TS_SLEEP && t.deadline <= now {
+            t.state = TS_READY;
         }
     }
 }
@@ -916,7 +938,7 @@ unsafe fn guest_idle(base: *mut u8, tenant_id: u8, yield_fn: YieldFn, guest_ctx:
         // IRQs are masked only for the duration of the save — the guest
         // runs unmasked in all other windows so the VMM can preempt it.
         core::arch::asm!("msr daifset, #2", options(nomem, nostack)); // mask IRQ
-        let resumed = gs_save(&mut *core::ptr::addr_of_mut!(IDLE_JB));
+        let resumed = gs_save(&mut *IDLE_JB.get());
         core::arch::asm!("msr daifclr, #2", options(nomem, nostack)); // unmask IRQ
 
         if resumed != 0 {
@@ -1014,22 +1036,18 @@ pub extern "C" fn _start() -> ! {
     puts(")\n");
 
     // Real RTOS init: zero the tables (defensive; RAM is pre-zeroed).
-    unsafe {
-        THREADS = [tcb_zeroed(); MAX_THREADS];
-        SEM_A = sem_zeroed();
-        SEM_B = sem_zeroed();
-        MSGQ_DEMO = msgq_zeroed();
-        CUR = -1;
-        SEM_B.count = 1; // producer's initial token
-    }
-    k_msgq_init(core::ptr::addr_of_mut!(MSGQ_DEMO), 8, 8);
+    *threads() = [tcb_zeroed(); MAX_THREADS];
+    *sem(0) = sem_zeroed();
+    *sem(1) = sem_zeroed();
+    *msgq() = msgq_zeroed();
+    CUR.store(-1, Ordering::Relaxed);
+    sem(1).count = 1; // producer's initial token
+    k_msgq_init(msgq(), 8, 8);
 
     // Spawn the demo threads: producer (0), consumer (1), timer (2).
-    unsafe {
-        k_thread_create(tcb_entry as usize, 0, 0);
-        k_thread_create(tcb_entry as usize, 1, 1);
-        k_thread_create(tcb_entry as usize, 2, 2);
-    }
+    k_thread_create(tcb_entry as usize, 0, 0);
+    k_thread_create(tcb_entry as usize, 1, 1);
+    k_thread_create(tcb_entry as usize, 2, 2);
     puts("[rtos] scheduler: 3 threads ready; entering idle loop\n");
 
     // The boot context becomes the guest's idle thread.
@@ -1070,9 +1088,9 @@ fn panic(info: &PanicInfo) -> ! {
         put_u32(loc.column() as u32);
     }
     puts(" CUR=");
-    unsafe { put_u32(CUR as u32) };
+    put_u32(CUR.load(Ordering::Relaxed) as u32);
     for tid in 0..MAX_THREADS {
-        let t = unsafe { &THREADS[tid] };
+        let t = &threads()[tid];
         puts(" T");
         put_u32(tid as u32);
         puts("s");
@@ -1084,7 +1102,7 @@ fn panic(info: &PanicInfo) -> ! {
         puts("d");
         put_u32((t.deadline & 0xFFFFFFFF) as u32);
     }
-    let mq = unsafe { &MSGQ_DEMO };
+    let mq = msgq();
     puts(" MQ{head=");
     put_u32(mq.head as u32);
     puts(" cnt=");

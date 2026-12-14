@@ -172,11 +172,15 @@ const fn default_machine() -> Machine {
 /// The active machine: compile-time default, replaced once at boot when
 /// ACPI tables are available (Phase 18).  Single-threaded boot-time write
 /// — every reader uses `machine()`.
-static mut CURRENT: Machine = default_machine();
+/// Written once during single-threaded boot (after ACPI probe), read-only
+/// afterwards.
+static CURRENT: crate::sync::SyncUnsafeCell<Machine> =
+    crate::sync::SyncUnsafeCell::new(default_machine());
 
 /// The machine this kernel runs on.
 pub fn machine() -> Machine {
-    unsafe { CURRENT }
+    // `Machine` is `Copy`; the read is a value snapshot.
+    unsafe { *CURRENT.get() }
 }
 
 /// Phase 18: override the compile-time machine with values parsed from the
@@ -207,7 +211,7 @@ pub fn set_from_acpi(info: &crate::arch::aarch64::acpi::AcpiInfo) {
     if info.ecam_base != 0 {
         m.ecam_base = info.ecam_base;
     }
-    unsafe { CURRENT = m };
+    unsafe { *CURRENT.get() = m };
 }
 
 /// True when this build targets the SBSA reference platform.

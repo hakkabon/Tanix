@@ -11,7 +11,7 @@
 //! read-only-for-write, device, or over-long buffer fails with `-EFAULT`
 //! (or `-E2BIG`) instead of being dereferenced.
 
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
 use crate::abi::{BootInfo, Message};
 
 // ── Syscall numbers (must match `kernel/src/ipc/syscall.rs`) ─────────────────
@@ -77,14 +77,16 @@ unsafe fn raw_syscall(nr: u64, a0: u64, a1: u64, a2: u64) -> u64 {
 /// function prologue has had a chance to reuse it), so the pointer is
 /// cached in `.bss` on the first read.
 pub unsafe fn boot_info() -> &'static BootInfo {
-    static mut CACHE: *const BootInfo = core::ptr::null();
-    if CACHE.is_null() {
+    static CACHE: AtomicPtr<BootInfo> = AtomicPtr::new(core::ptr::null_mut());
+    let mut cached = CACHE.load(Ordering::Relaxed);
+    if cached.is_null() {
         let ptr: usize;
         core::arch::asm!("mov {0}, x19", out(reg) ptr, options(nomem, nostack));
-        CACHE = ptr as *const BootInfo;
+        cached = ptr as *mut BootInfo;
+        CACHE.store(cached, Ordering::Relaxed);
     }
     // SAFETY: written once above, single-threaded cooperative execution.
-    unsafe { &*CACHE }
+    unsafe { &*cached }
 }
 
 /// `send(dst, msg)` — blocking rendezvous.  Returns `0` on success.

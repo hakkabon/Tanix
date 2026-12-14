@@ -78,24 +78,26 @@ impl ShmemTable {
     }
 }
 
-static mut SHMEM_TABLE: ShmemTable = ShmemTable::new();
+/// Allocated by the single-CPU boot/VM path; no concurrent access.
+static SHMEM_TABLE: crate::sync::SyncUnsafeCell<ShmemTable> =
+    crate::sync::SyncUnsafeCell::new(ShmemTable::new());
 
 /// Allocate a shared memory region of `pages` frames.
 pub unsafe fn alloc_shmem(
     pages: usize,
     hv: &mut dyn Hypervisor,
 ) -> Result<ShmemHandle, HvError> {
-    (*core::ptr::addr_of_mut!(SHMEM_TABLE)).alloc(pages, hv)
+    (*SHMEM_TABLE.get()).alloc(pages, hv)
 }
 
 /// Return the region descriptor for the given handle.
 pub unsafe fn region_for(handle: ShmemHandle) -> Option<&'static ShmemRegion> {
-    (*core::ptr::addr_of!(SHMEM_TABLE)).find(handle)
+    (*SHMEM_TABLE.get()).find(handle)
 }
 
 /// Return the region starting at physical address `phys`, if any.
 pub unsafe fn region_at(phys: PhysAddr) -> Option<&'static ShmemRegion> {
-    (*core::ptr::addr_of!(SHMEM_TABLE)).at(phys)
+    (*SHMEM_TABLE.get()).at(phys)
 }
 
 // ── Simple ring-buffer layout (foundation for Phase 3 VirtIO) ────────────────

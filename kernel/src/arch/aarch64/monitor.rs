@@ -25,8 +25,10 @@
 //! zeroing, so a BSS placement would silently erase it.
 
 use core::arch::global_asm;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use super::machine;
+use crate::sync::SyncUnsafeCell;
 
 global_asm!(include_str!("monitor_entry.s"));
 global_asm!(include_str!("sec_payload.s"));
@@ -110,35 +112,46 @@ const ATTEST_REGION_MAX: u64 = 16 * 1024 * 1024;
 
 // ── Monitor-owned state (survives the kernel's BSS zeroing) ──────────────────
 
+// The context/fault slots are written and read by `monitor_entry.s` at EL3;
+// Rust only reserves the storage.  `SyncUnsafeCell` keeps the symbol layout
+// (`repr(transparent)`) while removing the `static mut` aliasing hazards.
+
 /// Context slots for the NS kernel (see `monitor_entry.s` layout).
 #[no_mangle]
-pub static mut __ns_ctx: [[u64; 34]; 8] = [[0; 34]; 8];
+pub static __ns_ctx: SyncUnsafeCell<[[u64; 34]; 8]> =
+    SyncUnsafeCell::new([[0; 34]; 8]);
 /// Context slots for the secure payload.
 #[no_mangle]
-pub static mut __sec_ctx: [[u64; 34]; 8] = [[0; 34]; 8];
+pub static __sec_ctx: SyncUnsafeCell<[[u64; 34]; 8]> =
+    SyncUnsafeCell::new([[0; 34]; 8]);
 /// Per-CPU PSCI command slots: { magic, entry }.
 #[no_mangle]
-pub static mut __psci_cmd_slots: [[u64; 2]; 8] = [[0; 2]; 8];
+pub static __psci_cmd_slots: SyncUnsafeCell<[[u64; 2]; 8]> =
+    SyncUnsafeCell::new([[0; 2]; 8]);
 /// EL3 fault record (ESR_EL3, ELR_EL3) written by `el3_error`.
 #[no_mangle]
-pub static mut __el3_fault: [u64; 2] = [0; 2];
+pub static __el3_fault: SyncUnsafeCell<[u64; 2]> = SyncUnsafeCell::new([0; 2]);
 /// NS EL1 state parked by `enter_secure` and restored on the payload's
 /// return — the secure world runs with the EL1 MMU off and its own
 /// vector table: [0] SCTLR_EL1, [2] VBAR_EL1.
 #[no_mangle]
-pub static mut __el3_saved_sctlr_el1: [u64; 3] = [0; 3];
+pub static __el3_saved_sctlr_el1: SyncUnsafeCell<[u64; 3]> =
+    SyncUnsafeCell::new([0; 3]);
 
 /// Runtime base of the secure payload blob (secure RAM on sbsa-ref, its
 /// link address on virt).  Written by the monitor at boot — BEFORE the
 /// kernel zeroes BSS, hence the `.data.monitor` placement.
+///
+/// EL3 assembly reads the word directly; the atomic keeps Rust-side
+/// accesses well-defined and layout-compatible.
 #[no_mangle]
 #[link_section = ".data.monitor"]
-static mut __sec_runtime_base: u64 = 0;
+static __sec_runtime_base: AtomicU64 = AtomicU64::new(0);
 
 /// CPU count (from the DT) — also used by the kernel via `monitor::cpu_count`.
 #[no_mangle]
 #[link_section = ".data.monitor"]
-static mut __monitor_cpu_count: u64 = 0;
+static __monitor_cpu_count: AtomicU64 = AtomicU64::new(0);
 
 // ── Secure payload symbol access ─────────────────────────────────────────────
 
@@ -170,7 +183,7 @@ fn sec_off(s: *const u8) -> usize {
 
 /// Runtime address of payload data symbol `s` (secure RAM after the copy).
 fn sec_addr(s: *const u8) -> usize {
-    let base = unsafe { __sec_runtime_base } as usize;
+    let base = __sec_runtime_base.load(Ordering::Relaxed) as usize;
     if base == 0 {
         return 0;
     }
@@ -360,7 +373,7 @@ pub extern "C" fn monitor_el3_init(dtb: u64, is_secondary: u64, el1_entry: u64) 
 
     // 4. CPU count from the DT (sbsa-ref lists /cpus/cpu@N).
     let ncpus = super::fdt::cpu_count(dtb as usize) as u64;
-    unsafe { __monitor_cpu_count = if ncpus != 0 { ncpus } else { 1 } };
+    __monitor_cpu_count.store(if ncpus != 0 { ncpus } else { 1 }, Ordering::Relaxed);
 
     // 5. Install the secure payload (primary only — the secondaries park).
     if is_secondary == 0 {
@@ -373,7 +386,7 @@ pub extern "C" fn monitor_el3_init(dtb: u64, is_secondary: u64, el1_entry: u64) 
                 let v = core::ptr::read_volatile((src + i) as *const u64);
                 core::ptr::write_volatile((target + i) as *mut u64, v);
             }
-            __sec_runtime_base = target as u64;
+            __sec_runtime_base.store(target as u64, Ordering::Relaxed);
             // The payload's secure console: the machine's secure UART
             // (sbsa-ref: 0x60030000; virt: same as NS UART — no secure
             // console, the payload shares the normal one).
@@ -468,7 +481,7 @@ pub extern "C" fn monitor_el3_init(dtb: u64, is_secondary: u64, el1_entry: u64) 
 
 /// CPU count discovered by the monitor (kernel side reads this after boot).
 pub fn cpu_count() -> usize {
-    unsafe { __monitor_cpu_count as usize }
+    __monitor_cpu_count.load(Ordering::Relaxed) as usize
 }
 
 // ── SMC dispatch (called from `monitor_entry.s`) ─────────────────────────────
@@ -785,11 +798,11 @@ pub extern "C" fn monitor_smc_dispatch(fn_id: u64, a1: u64, a2: u64, a3: u64, a4
 /// (the kernel's `secondary_entry`), and clears the slot itself.
 fn psci_cpu_on(target_aff0: u64, entry: u64, _context_id: u64) -> u64 {
     let cpu = (target_aff0 & 0xff) as usize;
-    if cpu >= 8 || cpu >= unsafe { __monitor_cpu_count } as usize || cpu == 0 {
+    if cpu >= 8 || cpu >= __monitor_cpu_count.load(Ordering::Relaxed) as usize || cpu == 0 {
         return PSCI_INVALID_PARAMS;
     }
     unsafe {
-        __psci_cmd_slots[cpu] = [CMD_MAGIC, entry];
+        (*__psci_cmd_slots.get())[cpu] = [CMD_MAGIC, entry];
         // Wake the target from WFI: a Group 0 SGI (its SGIs are enabled
         // and it sits with I/F masked — the SGI stays pending, harmless).
         let val = (((WAKE_SGI as u64) & 0xF) << 24) | (1u64 << cpu);

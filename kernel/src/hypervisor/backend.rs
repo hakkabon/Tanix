@@ -33,7 +33,9 @@
 use super::{Hypervisor, HvError, VcpuExit, VmConfig, VmHandle, MsgqHandle, DoorbellHandle, ShmemHandle};
 use crate::mem::PhysAddr;
 use crate::sched::task::{context_switch, Context};
+use crate::sync::SyncUnsafeCell;
 use super::MSGQ_MAX_MSG_SIZE;
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 // ── Bare-metal backend ────────────────────────────────────────────────────────
 
@@ -264,7 +266,7 @@ impl Hypervisor for BareMetalBackend {
                 vm_rec.guest_ctx.spsr = SPSR_GUEST;
             }
             // Fresh time slice for the upcoming run.
-            vm_rec.budget_ticks = unsafe { QUANTUM_TICKS };
+            vm_rec.budget_ticks = QUANTUM_TICKS.load(Ordering::Relaxed);
         }
 
         // The actual CPU transfer into the guest.  `enter_guest` returns
@@ -278,15 +280,15 @@ impl Hypervisor for BareMetalBackend {
             let boot = vm_rec.boot;
             vm_rec.running = true;
             vm_rec.in_guest = true;
-            ACTIVE_VM = Some(vm);
-            ACTIVE_RANGES = Some(GuestRanges::for_vm(vm_rec));
-            ACTIVE_CPU = crate::smp::cpu_index();
+            *ACTIVE_VM.get() = Some(vm);
+            *ACTIVE_RANGES.get() = Some(GuestRanges::for_vm(vm_rec));
+            ACTIVE_CPU.store(crate::smp::cpu_index(), Ordering::Relaxed);
             let uart = crate::arch::aarch64::machine().uart_base as u64;
             enter_guest(&mut vm_rec.kernel_ctx, &mut vm_rec.guest_ctx, boot, uart);
             vm_rec.in_guest = false;
             vm_rec.running = false;
-            ACTIVE_VM = None;
-            ACTIVE_RANGES = None;
+            *ACTIVE_VM.get() = None;
+            *ACTIVE_RANGES.get() = None;
         }
 
         // Distinguish the two exit reasons for the co-tenant scheduler.
@@ -420,13 +422,15 @@ impl Hypervisor for BareMetalBackend {
 const SPSR_GUEST: u64 = 0x345;
 
 /// The tenant whose vCPU is currently executing (None when no guest runs).
-static mut ACTIVE_VM: Option<VmHandle> = None;
+/// Only the single vCPU-hosting CPU writes these; the tick path reads them
+/// on the same CPU.
+static ACTIVE_VM: SyncUnsafeCell<Option<VmHandle>> = SyncUnsafeCell::new(None);
 
 /// Memory windows of the active guest, snapshotted at vCPU entry.  Kept
 /// separate from `ACTIVE_VM`/`BARE` so a service call can validate guest
 /// buffers without borrowing the backend while `vcpu_run`'s `&mut self`
 /// is suspended inside the cooperative switch.
-static mut ACTIVE_RANGES: Option<GuestRanges> = None;
+static ACTIVE_RANGES: SyncUnsafeCell<Option<GuestRanges>> = SyncUnsafeCell::new(None);
 
 /// Address windows that belong to the guest currently running on this CPU.
 #[derive(Clone, Copy)]
@@ -477,29 +481,31 @@ impl GuestRanges {
 /// Windows of the guest whose vCPU is executing right now.  `None` when
 /// the caller is not guest code (so no guest buffer is valid).
 pub fn active_guest_ranges() -> Option<GuestRanges> {
-    unsafe { core::ptr::read(core::ptr::addr_of!(ACTIVE_RANGES)) }
+    // `GuestRanges` is `Copy`; the read is a snapshot of the currently
+    // published windows.
+    unsafe { core::ptr::read(ACTIVE_RANGES.get()) }
 }
 
 /// The CPU currently executing a guest vCPU (only CPU 0 hosts tenants, but
 /// secondaries' ticks must not preempt what they are not running).
-static mut ACTIVE_CPU: usize = 0;
+static ACTIVE_CPU: AtomicUsize = AtomicUsize::new(0);
 
 /// Phase 21: while true, a tick inside a guest may preempt it.  Set by the
 /// co-tenant scheduler (`vm::sched::run`) for its duration; the earlier
 /// single-guest demos (phases 3/14) run with this false and keep their
 /// purely cooperative semantics.
-static mut PREEMPT_ENABLED: bool = false;
+static PREEMPT_ENABLED: AtomicBool = AtomicBool::new(false);
 
 /// Default time slice in ticks, loaded into every `vcpu_run` entry.
-static mut QUANTUM_TICKS: u32 = 0;
+static QUANTUM_TICKS: AtomicU32 = AtomicU32::new(0);
 
 /// Arm the co-tenant preemption machinery.  Called by `vm::sched::run`.
 ///
 /// # Safety
 /// Single-CPU boot context (no guest runs concurrently on other cores).
 pub unsafe fn enable_guest_preemption(quantum_ticks: u32) {
-    PREEMPT_ENABLED = true;
-    QUANTUM_TICKS = quantum_ticks;
+    PREEMPT_ENABLED.store(true, Ordering::Relaxed);
+    QUANTUM_TICKS.store(quantum_ticks, Ordering::Relaxed);
     log::info!(
         "phase 21: co-tenant preemption armed (quantum={} ticks)",
         quantum_ticks
@@ -514,17 +520,17 @@ pub unsafe fn enable_guest_preemption(quantum_ticks: u32) {
 /// # Safety
 /// No guest may be running when this is called.
 pub unsafe fn disable_guest_preemption() {
-    PREEMPT_ENABLED = false;
-    QUANTUM_TICKS = 0;
+    PREEMPT_ENABLED.store(false, Ordering::Relaxed);
+    QUANTUM_TICKS.store(0, Ordering::Relaxed);
 }
 
 /// True when a tick that just fired is inside a guest vCPU run and the
 /// co-tenant scheduler is armed.  If so, `irq_handler` must hand the tick
 /// to `tick_guest` instead of `task::tick_preempt`.
 pub fn guest_tick_active() -> bool {
-    unsafe {
-        PREEMPT_ENABLED && ACTIVE_VM.is_some() && crate::smp::cpu_index() == ACTIVE_CPU
-    }
+    PREEMPT_ENABLED.load(Ordering::Relaxed)
+        && unsafe { (*ACTIVE_VM.get()).is_some() }
+        && crate::smp::cpu_index() == ACTIVE_CPU.load(Ordering::Relaxed)
 }
 
 /// The tick that just interrupted a guest vCPU: consume one tick of the
@@ -539,13 +545,15 @@ pub fn guest_tick_active() -> bool {
 /// guest (slot 5, interrupts masked by hardware), with
 /// `guest_tick_active()` true.
 pub unsafe fn tick_guest(frame: *mut u64) {
-    if !PREEMPT_ENABLED || crate::smp::cpu_index() != ACTIVE_CPU {
+    if !PREEMPT_ENABLED.load(Ordering::Relaxed)
+        || crate::smp::cpu_index() != ACTIVE_CPU.load(Ordering::Relaxed)
+    {
         return; // stale tick — ignore
     }
-    let Some(handle) = ACTIVE_VM else {
+    let Some(handle) = *ACTIVE_VM.get() else {
         return;
     };
-    let backend = &mut *core::ptr::addr_of_mut!(BARE);
+    let backend = &mut *BARE.get();
     let Some(rec) = backend.find_vm(handle) else {
         return;
     };
@@ -687,7 +695,7 @@ unsafe fn enter_guest(
 #[no_mangle]
 pub extern "C" fn vm_yield_entry_masked(guest_ctx: *mut Context) {
     unsafe {
-        let backend = &mut *core::ptr::addr_of_mut!(BARE);
+        let backend = &mut *BARE.get();
         let Some(vm) = backend.running_vm_mut() else {
             log::error!("vm_yield_entry_masked: no running VM");
             return;
@@ -715,10 +723,10 @@ fn ctx_spsr(ctx: &Context) -> u64 {
 /// so the co-tenant scheduler drops it.  Called from `sync_handler` when a
 /// guest's own address fault lands in the kernel's EL1 vectors.
 pub unsafe fn park_active_tenant() {
-    let Some(handle) = ACTIVE_VM else {
+    let Some(handle) = *ACTIVE_VM.get() else {
         return;
     };
-    let backend = &mut *core::ptr::addr_of_mut!(BARE);
+    let backend = &mut *BARE.get();
     if let Some(vm) = backend.find_vm(handle) {
         if vm.in_guest {
             crate::vm::sched::set_tenant_state(
@@ -734,7 +742,8 @@ pub unsafe fn park_active_tenant() {
 /// Lives here — not in `mod.rs` — so `vm_yield_entry` (which must not go
 /// through the trait object) reaches the exact instance `vcpu_run` switched
 /// out of.  The Gunyah backend would never enter a cooperative guest.
-pub static mut BARE: BareMetalBackend = BareMetalBackend::new();
+pub static BARE: SyncUnsafeCell<BareMetalBackend> =
+    SyncUnsafeCell::new(BareMetalBackend::new());
 
 // ── Gunyah backend ────────────────────────────────────────────────────────────
 

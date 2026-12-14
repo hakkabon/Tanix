@@ -24,6 +24,7 @@ use tanix_libsys::abi::{
     M_FS_READ_REPLY, M_FS_WRITE, M_FS_WRITE_REPLY,
 };
 use tanix_libsys::fmt::StrBuf;
+use tanix_libsys::sync::SyncUnsafeCell;
 use tanix_libsys::sys;
 
 /// Open-file table: a name resolved to its root entry.
@@ -53,10 +54,10 @@ struct FsState {
     fs: Fat16,
 }
 
-static mut STATE: Option<FsState> = None;
-static mut FDS: [Fd; N_FDS] = [FD_NONE; N_FDS];
-static mut DEMO_BUF: [u8; 512] = [0; 512];
-static mut LINE_BUF: [u8; 44] = [0; 44];
+static STATE: SyncUnsafeCell<Option<FsState>> = SyncUnsafeCell::new(None);
+static FDS: SyncUnsafeCell<[Fd; N_FDS]> = SyncUnsafeCell::new([FD_NONE; N_FDS]);
+static DEMO_BUF: SyncUnsafeCell<[u8; 512]> = SyncUnsafeCell::new([0; 512]);
+static LINE_BUF: SyncUnsafeCell<[u8; 44]> = SyncUnsafeCell::new([0; 44]);
 
 /// Local wrapper so the (foreign) `BlockIo` trait can be implemented for
 /// the (foreign) virtio-blk device from this crate.
@@ -116,7 +117,9 @@ fn push_name(b: &mut StrBuf, name: &ShortName) {
 }
 
 fn sched_state() -> Option<&'static mut FsState> {
-    unsafe { STATE.as_mut() }
+    // Single-threaded server: `server_main` installs the state before the
+    // receive loop.
+    unsafe { (*STATE.get()).as_mut() }
 }
 
 fn reply(dst: u32, mtype: u32, data: &[u32]) {
@@ -128,26 +131,26 @@ fn reply(dst: u32, mtype: u32, data: &[u32]) {
 }
 
 fn alloc_fd(name: ShortName, entry_idx: usize, e: &DirEntry, writable: bool) -> Option<u32> {
-    unsafe {
-        for i in 0..N_FDS {
-            if !FDS[i].in_use {
-                FDS[i] = Fd {
-                    in_use: true,
-                    name,
-                    entry_idx,
-                    start_cluster: e.start_cluster,
-                    size: e.size,
-                    writable,
-                };
-                return Some(i as u32);
-            }
+    let fds = unsafe { &mut *FDS.get() };
+    for i in 0..N_FDS {
+        if !fds[i].in_use {
+            fds[i] = Fd {
+                in_use: true,
+                name,
+                entry_idx,
+                start_cluster: e.start_cluster,
+                size: e.size,
+                writable,
+            };
+            return Some(i as u32);
         }
-        None
     }
+    None
 }
 
 fn fd(idx: u32) -> Option<&'static mut Fd> {
-    unsafe { FDS.get_mut(idx as usize) }.filter(|f| f.in_use)
+    let fds = unsafe { &mut *FDS.get() };
+    fds.get_mut(idx as usize).filter(|f| f.in_use)
 }
 
 // ── Protocol handlers ─────────────────────────────────────────────────────────
@@ -204,7 +207,7 @@ fn serve_read(dst: u32, msg: &Message) {
     let mut data = [0u32; 8];
     match fd(msg.data[0]) {
         Some(f) => {
-            let buf = unsafe { &mut *core::ptr::addr_of_mut!(DEMO_BUF) };
+            let buf = unsafe { &mut *DEMO_BUF.get() };
             let n = st
                 .fs
                 .read_file(&mut st.blk, f.start_cluster, f.size, msg.data[1], &mut buf[..28]);
@@ -399,7 +402,7 @@ fn demo() {
     }
 
     // README.TXT + VERSION.TXT.
-    let buf = unsafe { &mut *core::ptr::addr_of_mut!(DEMO_BUF) };
+    let buf = unsafe { &mut *DEMO_BUF.get() };
     {
         let name = Fat16::short_name("README.TXT").unwrap();
         let n = demo_read_file(&name, buf);
@@ -483,7 +486,7 @@ fn demo() {
                 (idx, DirEntry::EMPTY)
             }
         };
-        let line = unsafe { &mut *core::ptr::addr_of_mut!(LINE_BUF) };
+        let line = unsafe { &mut *LINE_BUF.get() };
         let text = b"tanix fs demo visit\n";
         line[..text.len()].copy_from_slice(text);
         let eof = e.size;
@@ -538,7 +541,7 @@ pub extern "C" fn server_main(_info: *const BootInfo) -> ! {
         }
     });
     unsafe {
-        STATE = Some(FsState { blk, fs });
+        *STATE.get() = Some(FsState { blk, fs });
     }
 
     // Self-test first (before the event loop can interleave requests).

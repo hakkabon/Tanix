@@ -24,6 +24,7 @@
 //! point a service call at kernel data or device MMIO.
 
 use super::{Hypervisor, HvError, MsgqHandle, MSGQ_MAX_MSG_SIZE};
+use crate::sync::SyncUnsafeCell;
 
 // ── Doorbell table ────────────────────────────────────────────────────────────
 
@@ -103,11 +104,15 @@ impl DoorbellTable {
     }
 }
 
-static mut DOORBELL_TABLE: DoorbellTable = DoorbellTable::new();
+/// Doorbell registrations.  Touched from the boot path, the guest HVC
+/// service path and the SGI handler — all serialized on the single vCPU
+/// CPU that hosts tenants.
+static DOORBELL_TABLE: SyncUnsafeCell<DoorbellTable> =
+    SyncUnsafeCell::new(DoorbellTable::new());
 
 /// Register a new doorbell.  Returns the handle.
 pub fn register(owner_vm: u32, irq: u32) -> Option<super::DoorbellHandle> {
-    unsafe { (*core::ptr::addr_of_mut!(DOORBELL_TABLE)).register(owner_vm, irq) }
+    unsafe { (*DOORBELL_TABLE.get()).register(owner_vm, irq) }
 }
 
 /// Configure the Gunyah-style flag masks of a doorbell.
@@ -116,12 +121,12 @@ pub fn set_mask(
     enable_mask: u64,
     ack_mask: u64,
 ) -> Result<(), HvError> {
-    unsafe { (*core::ptr::addr_of_mut!(DOORBELL_TABLE)).set_mask(handle, enable_mask, ack_mask) }
+    unsafe { (*DOORBELL_TABLE.get()).set_mask(handle, enable_mask, ack_mask) }
 }
 
 /// Ring a doorbell through the active hypervisor backend.
 pub fn send(handle: super::DoorbellHandle, hv: &mut dyn Hypervisor) -> Result<(), HvError> {
-    let _entry = unsafe { (*core::ptr::addr_of!(DOORBELL_TABLE)).find(handle) }
+    let _entry = unsafe { (*DOORBELL_TABLE.get()).find(handle) }
         .ok_or(HvError::InvalidHandle)?;
     hv.doorbell_send(handle)
 }
@@ -133,7 +138,7 @@ pub fn send(handle: super::DoorbellHandle, hv: &mut dyn Hypervisor) -> Result<()
 /// whole point of a doorbell (a burst of rings is one wakeup).
 pub fn ring_sgi(handle: super::DoorbellHandle) -> Result<(), HvError> {
     unsafe {
-        let table = &mut *core::ptr::addr_of_mut!(DOORBELL_TABLE);
+        let table = &mut *DOORBELL_TABLE.get();
         let e = table.entries.iter_mut().flatten().find(|e| e.handle == handle)
             .ok_or(HvError::InvalidHandle)?;
         e.rings += 1;
@@ -152,7 +157,7 @@ pub fn ring_sgi(handle: super::DoorbellHandle) -> Result<(), HvError> {
 /// hypervisor.
 pub fn note_delivery(intid: u32) {
     unsafe {
-        let table = &mut *core::ptr::addr_of_mut!(DOORBELL_TABLE);
+        let table = &mut *DOORBELL_TABLE.get();
         let Some(e) = table.entries.iter_mut().flatten().find(|e| e.irq == intid) else {
             log::debug!("irq: SGI {} received (no registered doorbell)", intid);
             return;
@@ -168,7 +173,7 @@ pub fn note_delivery(intid: u32) {
 /// (rings, deliveries) observed for a doorbell — the demo logs this to
 /// show real GIC delivery vs. coalesced rings.
 pub fn stats(handle: super::DoorbellHandle) -> Result<(u64, u64), HvError> {
-    let e = unsafe { (*core::ptr::addr_of!(DOORBELL_TABLE)).find(handle) }
+    let e = unsafe { (*DOORBELL_TABLE.get()).find(handle) }
         .ok_or(HvError::InvalidHandle)?;
     Ok((e.rings, e.deliveries))
 }

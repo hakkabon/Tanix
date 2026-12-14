@@ -18,7 +18,7 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use crate::sync::SpinLock;
+use crate::sync::{SpinLock, SyncUnsafeCell};
 
 /// Pending-bitmap size: covers the user-waitable SPI windows plus the PPIs
 /// below them.  User syscalls are further restricted to SPIs 32..IRQ_MAX.
@@ -38,7 +38,8 @@ static PENDING: [AtomicBool; IRQ_MAX] = [const { AtomicBool::new(false) }; IRQ_M
 struct IrqOwners([u32; IRQ_MAX]);
 
 static OWNER_LOCK: SpinLock = SpinLock::new();
-static mut OWNERS: IrqOwners = IrqOwners([0; IRQ_MAX]);
+/// Guarded by `OWNER_LOCK`.
+static OWNERS: SyncUnsafeCell<IrqOwners> = SyncUnsafeCell::new(IrqOwners([0; IRQ_MAX]));
 
 /// Claim `intid` for `owner`.  Returns `false` when another live task
 /// already owns it; re-claiming your own line succeeds.
@@ -47,7 +48,7 @@ pub fn claim(intid: u32, owner: u32) -> bool {
         return false;
     }
     OWNER_LOCK.lock();
-    let owners = unsafe { &mut *core::ptr::addr_of_mut!(OWNERS) };
+    let owners = unsafe { &mut *OWNERS.get() };
     let slot = &mut owners.0[intid as usize];
     let ok = *slot == 0 || *slot == owner;
     if ok {
@@ -63,7 +64,7 @@ pub fn release_owner(owner: u32) {
         return;
     }
     OWNER_LOCK.lock();
-    let owners = unsafe { &mut *core::ptr::addr_of_mut!(OWNERS) };
+    let owners = unsafe { &mut *OWNERS.get() };
     let mut dropped = 0usize;
     for slot in owners.0.iter_mut() {
         if *slot == owner {
@@ -87,7 +88,7 @@ pub fn owner(intid: u32) -> u32 {
         return 0;
     }
     OWNER_LOCK.lock();
-    let owners = unsafe { &*core::ptr::addr_of!(OWNERS) };
+    let owners = unsafe { &*OWNERS.get() };
     let owner = owners.0[intid as usize];
     OWNER_LOCK.unlock();
     owner

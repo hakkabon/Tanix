@@ -9,6 +9,7 @@
 //!   • `exception_handler` retained for unexpected/fatal exceptions.
 
 use core::arch::global_asm;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 global_asm!(include_str!("vectors.s"));
 
@@ -328,7 +329,7 @@ pub extern "C" fn sync_handler(esr: u64, elr: u64, _far: u64, sp: u64) {
 /// Called for all unexpected / fatal exception slots.
 ///
 /// Guards against recursive panics (see the WFI re-entry park at the top).
-static mut PANICKING: bool = false;
+static PANICKING: AtomicBool = AtomicBool::new(false);
 
 /// Raw UART dump helper — no fmt, no log, no stack machinery.  Writes to
 /// the machine EL1 console directly so a faulting page or a broken panic
@@ -370,13 +371,12 @@ fn raw_uart_line(tag: &str, v: u64) {
 pub extern "C" fn exception_handler(kind: u64, esr: u64, elr: u64, far: u64, frame: u64) -> ! {
     // Re-entry guard FIRST: a faulting panic path (or this dump's own
     // table walk on a garbage FAR) must park instead of flooding.
-    unsafe {
-        if *core::ptr::addr_of!(PANICKING) {
-            loop {
-                core::arch::asm!("wfi", options(nomem, nostack));
-            }
+    // Atomic test-and-set: two cores that fault simultaneously must not
+    // both enter the non-reentrant dump path.
+    if PANICKING.swap(true, Ordering::AcqRel) {
+        loop {
+            unsafe { core::arch::asm!("wfi", options(nomem, nostack)) };
         }
-        core::ptr::write_volatile(&mut PANICKING, true);
     }
     raw_uart_str("\n!!EXC ");
     raw_uart_str(match kind {

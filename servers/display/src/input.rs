@@ -19,7 +19,7 @@
 use core::mem::size_of;
 
 use crate::virtio::{Device, VirtQueue, QUEUE_SIZE};
-use tanix_libsys::sys;
+use tanix_libsys::{sync::SyncUnsafeCell, sys};
 
 pub const DEVICE_ID_INPUT: u32 = 18;
 
@@ -58,8 +58,8 @@ pub struct Pointer {
 }
 
 /// One empty event buffer per ring slot.
-static mut EVBUF: [InputEvent; QUEUE_SIZE] =
-    [InputEvent { kind: 0, code: 0, value: 0 }; QUEUE_SIZE];
+static EVBUF: SyncUnsafeCell<[InputEvent; QUEUE_SIZE]> =
+    SyncUnsafeCell::new([InputEvent { kind: 0, code: 0, value: 0 }; QUEUE_SIZE]);
 
 /// virtio-input event-queue driver for the QEMU tablet.
 pub struct Tablet {
@@ -111,7 +111,7 @@ impl Tablet {
         dev.negotiate(0);
         dev.driver_ok();
 
-        let base = core::ptr::addr_of_mut!(EVBUF) as *mut u8;
+        let base = EVBUF.get() as *mut u8;
         let added =
             dev.add_empty_buffers(&mut queue, base, size_of::<InputEvent>() as u32, QUEUE_SIZE);
         if added == 0 {
@@ -134,7 +134,7 @@ impl Tablet {
             return self.state;
         }
         for &(id, _len) in &done[..n] {
-            let ev = unsafe { &(*core::ptr::addr_of_mut!(EVBUF))[id as usize % QUEUE_SIZE] };
+            let ev = unsafe { &(*EVBUF.get())[id as usize % QUEUE_SIZE] };
             match (ev.kind, ev.code) {
                 (EV_ABS, ABS_X) => self.state.x = ev.value,
                 (EV_ABS, ABS_Y) => self.state.y = ev.value,
@@ -145,7 +145,7 @@ impl Tablet {
             }
         }
         // Hand the consumed buffers back to the device.
-        let base = core::ptr::addr_of_mut!(EVBUF) as *mut u8;
+        let base = EVBUF.get() as *mut u8;
         self.dev
             .add_empty_buffers(&mut self.queue, base, size_of::<InputEvent>() as u32, n);
         self.state
@@ -154,8 +154,8 @@ impl Tablet {
 
 /// One empty event buffer per ring slot (keyboard — separate ring from the
 /// tablet so the two devices never trample each other's buffers).
-static mut KBD_EVBUF: [InputEvent; QUEUE_SIZE] =
-    [InputEvent { kind: 0, code: 0, value: 0 }; QUEUE_SIZE];
+static KBD_EVBUF: SyncUnsafeCell<[InputEvent; QUEUE_SIZE]> =
+    SyncUnsafeCell::new([InputEvent { kind: 0, code: 0, value: 0 }; QUEUE_SIZE]);
 
 /// virtio-input event-queue driver for the QEMU keyboard.
 pub struct Keyboard {
@@ -199,7 +199,7 @@ impl Keyboard {
         dev.negotiate(0);
         dev.driver_ok();
 
-        let base = core::ptr::addr_of_mut!(KBD_EVBUF) as *mut u8;
+        let base = KBD_EVBUF.get() as *mut u8;
         let added = dev.add_empty_buffers(&mut queue, base, size_of::<InputEvent>() as u32, QUEUE_SIZE);
         if added == 0 {
             sys::log(1, "kbd: no event buffers added");
@@ -217,7 +217,7 @@ impl Keyboard {
         let n = self.dev.drain_used(&mut self.queue, &mut done);
         let mut written = 0;
         for &(id, _len) in &done[..n] {
-            let ev = unsafe { &(*core::ptr::addr_of_mut!(KBD_EVBUF))[id as usize % QUEUE_SIZE] };
+            let ev = unsafe { &(*KBD_EVBUF.get())[id as usize % QUEUE_SIZE] };
             if ev.kind == EV_KEY && written < out.len() {
                 out[written] = (ev.code, ev.value as u16);
                 written += 1;
@@ -225,7 +225,7 @@ impl Keyboard {
         }
         // Hand the consumed buffers back to the device.
         if n > 0 {
-            let base = core::ptr::addr_of_mut!(KBD_EVBUF) as *mut u8;
+            let base = KBD_EVBUF.get() as *mut u8;
             self.dev
                 .add_empty_buffers(&mut self.queue, base, size_of::<InputEvent>() as u32, n);
         }

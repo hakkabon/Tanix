@@ -17,6 +17,7 @@
 //! `SYS_MAP_DEVICE`.
 
 use core::ptr;
+use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 use tanix_libsys::sys;
 
@@ -40,44 +41,32 @@ pub const INTX_BASE_SBSA: u32 = 40;
 pub const BAR_WINDOW_VIRT: usize = 0x3EFE_0000;
 pub const BAR_WINDOW_SBSA: usize = 0xEFE0_0000;
 
-static mut ECAM_BASE_RT: usize = ECAM_BASE_VIRT;
-static mut INTX_BASE_RT: u32 = INTX_BASE_VIRT;
-static mut BAR_WINDOW_RT: usize = BAR_WINDOW_VIRT;
+// Single-threaded server state: `pci_init` writes once, accessors read.
+static ECAM_BASE_RT: AtomicUsize = AtomicUsize::new(ECAM_BASE_VIRT);
+static INTX_BASE_RT: AtomicU32 = AtomicU32::new(INTX_BASE_VIRT);
+static BAR_WINDOW_RT: AtomicUsize = AtomicUsize::new(BAR_WINDOW_VIRT);
 
 /// Select the machine's PCI windows from `BootInfo.machine`.  An
 /// idempotent call — safe any time before the first config access; the
 /// PCI functions re-run it lazily, so callers cannot forget.
 pub fn pci_init() {
-    unsafe {
-        let m = sys::boot_info().machine;
-        ECAM_BASE_RT = if m == MACHINE_SBSA_REF {
-            ECAM_BASE_SBSA
-        } else {
-            ECAM_BASE_VIRT
-        };
-        INTX_BASE_RT = if m == MACHINE_SBSA_REF {
-            INTX_BASE_SBSA
-        } else {
-            INTX_BASE_VIRT
-        };
-        BAR_WINDOW_RT = if m == MACHINE_SBSA_REF {
-            BAR_WINDOW_SBSA
-        } else {
-            BAR_WINDOW_VIRT
-        };
-    }
+    let m = unsafe { sys::boot_info().machine };
+    let sbsa = m == MACHINE_SBSA_REF;
+    ECAM_BASE_RT.store(if sbsa { ECAM_BASE_SBSA } else { ECAM_BASE_VIRT }, Ordering::Relaxed);
+    INTX_BASE_RT.store(if sbsa { INTX_BASE_SBSA } else { INTX_BASE_VIRT }, Ordering::Relaxed);
+    BAR_WINDOW_RT.store(if sbsa { BAR_WINDOW_SBSA } else { BAR_WINDOW_VIRT }, Ordering::Relaxed);
 }
 
 /// The active ECAM base.
 pub fn ecam_base() -> usize {
     pci_init();
-    unsafe { ECAM_BASE_RT }
+    ECAM_BASE_RT.load(Ordering::Relaxed)
 }
 
 /// The active guest-assignment window for zero BARs.
 pub fn bar_window() -> u64 {
     pci_init();
-    unsafe { BAR_WINDOW_RT as u64 }
+    BAR_WINDOW_RT.load(Ordering::Relaxed) as u64
 }
 
 /// Red Hat / Qumranet vendor id — every virtio PCI device.
@@ -336,5 +325,5 @@ pub fn intx_irq(b: Bdf) -> u32 {
     let slot = (b.1 >> 3) as u32;
     let pin = interrupt_pin(b).max(1) as u32 - 1;
     pci_init();
-    unsafe { INTX_BASE_RT + (slot + pin) % 4 }
+    INTX_BASE_RT.load(Ordering::Relaxed) + (slot + pin) % 4
 }

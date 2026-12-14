@@ -15,6 +15,7 @@
 //! → 4096 u64s = 32 KiB); smaller windows simply never touch the tail.
 
 use super::{PhysAddr, PAGE_SIZE};
+use crate::sync::SyncUnsafeCell;
 
 /// Maximum managed DDR size the bitmap can represent (1 GiB).
 const MAX_RAM_SIZE: usize = 1024 * 1024 * 1024;
@@ -206,7 +207,9 @@ impl FrameAllocator {
 static FRAME_LOCK: crate::sync::SpinLock = crate::sync::SpinLock::new();
 
 /// The single global frame allocator.
-static mut FRAME_ALLOC: FrameAllocator = FrameAllocator::new_zeroed();
+/// Guarded by `FRAME_LOCK` after boot; `init` runs single-threaded.
+static FRAME_ALLOC: SyncUnsafeCell<FrameAllocator> =
+    SyncUnsafeCell::new(FrameAllocator::new_zeroed());
 
 /// Initialise the global frame allocator over the machine's DRAM window.
 /// Call once from `kmain`.
@@ -215,13 +218,13 @@ static mut FRAME_ALLOC: FrameAllocator = FrameAllocator::new_zeroed();
 /// Must be called before any call to `alloc_frame` / `free_frame`.
 /// Must be called from a single thread (no concurrent callers).
 pub unsafe fn init(kernel_end: PhysAddr, ram_start: PhysAddr, ram_size: usize) {
-    (*core::ptr::addr_of_mut!(FRAME_ALLOC)).init(kernel_end, ram_start, ram_size);
+    (*FRAME_ALLOC.get()).init(kernel_end, ram_start, ram_size);
     log::info!(
         "frame allocator: {} MiB free of {:#x}..{:#x} ({} frames)",
-        (*core::ptr::addr_of!(FRAME_ALLOC)).free_frames() * PAGE_SIZE / (1024 * 1024),
+        (*FRAME_ALLOC.get()).free_frames() * PAGE_SIZE / (1024 * 1024),
         ram_start,
         ram_start + ram_size,
-        (*core::ptr::addr_of!(FRAME_ALLOC)).free_frames()
+        (*FRAME_ALLOC.get()).free_frames()
     );
 }
 
@@ -231,7 +234,7 @@ pub unsafe fn init(kernel_end: PhysAddr, ram_start: PhysAddr, ram_size: usize) {
 /// `init` must have been called.
 pub unsafe fn alloc_frame() -> Option<PhysAddr> {
     FRAME_LOCK.lock();
-    let r = (*core::ptr::addr_of_mut!(FRAME_ALLOC)).alloc();
+    let r = (*FRAME_ALLOC.get()).alloc();
     FRAME_LOCK.unlock();
     r
 }
@@ -242,7 +245,7 @@ pub unsafe fn alloc_frame() -> Option<PhysAddr> {
 /// `init` must have been called.
 pub unsafe fn alloc_frames(n: usize) -> Option<PhysAddr> {
     FRAME_LOCK.lock();
-    let r = (*core::ptr::addr_of_mut!(FRAME_ALLOC)).alloc_contiguous(n);
+    let r = (*FRAME_ALLOC.get()).alloc_contiguous(n);
     FRAME_LOCK.unlock();
     r
 }
@@ -253,7 +256,7 @@ pub unsafe fn alloc_frames(n: usize) -> Option<PhysAddr> {
 /// `init` must have been called; the range must not already be in use.
 pub unsafe fn reserve_region(start: PhysAddr, size: usize) {
     FRAME_LOCK.lock();
-    (*core::ptr::addr_of_mut!(FRAME_ALLOC)).reserve_region(start, size);
+    (*FRAME_ALLOC.get()).reserve_region(start, size);
     FRAME_LOCK.unlock();
 }
 
@@ -264,7 +267,7 @@ pub unsafe fn reserve_region(start: PhysAddr, size: usize) {
 /// must not be freed more than once.
 pub unsafe fn free_frame(addr: PhysAddr) {
     FRAME_LOCK.lock();
-    (*core::ptr::addr_of_mut!(FRAME_ALLOC)).free(addr);
+    (*FRAME_ALLOC.get()).free(addr);
     FRAME_LOCK.unlock();
 }
 
@@ -272,15 +275,15 @@ pub unsafe fn free_frame(addr: PhysAddr) {
 pub fn ram_bounds() -> (PhysAddr, usize) {
     unsafe {
         (
-            (*core::ptr::addr_of!(FRAME_ALLOC)).ram_start,
-            (*core::ptr::addr_of!(FRAME_ALLOC)).ram_size,
+            (*FRAME_ALLOC.get()).ram_start,
+            (*FRAME_ALLOC.get()).ram_size,
         )
     }
 }
 
 /// Number of currently free frames.
 pub fn free_frames() -> usize {
-    unsafe { (*core::ptr::addr_of!(FRAME_ALLOC)).free_frames() }
+    unsafe { (*FRAME_ALLOC.get()).free_frames() }
 }
 
 // ── User frame grants ─────────────────────────────────────────────────────────

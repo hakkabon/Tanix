@@ -11,6 +11,7 @@
 #![allow(dead_code)]
 
 use crate::arch::aarch64::boot;
+use crate::sync::SyncUnsafeCell;
 
 /// Maximum number of CPUs this kernel supports (QEMU `-smp 4`).
 pub const MAX_CPUS: usize = 4;
@@ -31,9 +32,11 @@ pub const SECONDARY_STACK_SIZE: usize = 0x1_0000; // 64 KiB
 #[repr(C, align(0x10000))]
 pub struct SecondaryStacks([u8; SECONDARY_STACK_SIZE * (MAX_CPUS - 1)]);
 
+/// The pointer is used by `secondary_entry` (assembly) before any Rust
+/// code runs on that CPU; Rust never accesses the bytes.
 #[no_mangle]
-pub static mut SECONDARY_STACKS: SecondaryStacks =
-    SecondaryStacks([0u8; SECONDARY_STACK_SIZE * (MAX_CPUS - 1)]);
+pub static SECONDARY_STACKS: SyncUnsafeCell<SecondaryStacks> =
+    SyncUnsafeCell::new(SecondaryStacks([0u8; SECONDARY_STACK_SIZE * (MAX_CPUS - 1)]));
 
 /// "No switch in flight" marker for [`PerCpu::switch_from`].
 pub const NO_SLOT: usize = usize::MAX;
@@ -66,7 +69,11 @@ pub struct PerCpu {
 }
 
 /// Indexed by `cpu_index()`.
-pub static mut CPUS: [PerCpu; MAX_CPUS] = [
+///
+/// Each CPU creates `&mut` references only to its own element; `CPUS.get()`
+/// is a raw pointer so the array-wide access does not alias another core's
+/// element.
+pub static CPUS: SyncUnsafeCell<[PerCpu; MAX_CPUS]> = SyncUnsafeCell::new([
     PerCpu {
         current: 0,
         switch_from: NO_SLOT,
@@ -87,7 +94,7 @@ pub static mut CPUS: [PerCpu; MAX_CPUS] = [
         switch_from: NO_SLOT,
         online: core::sync::atomic::AtomicBool::new(false),
     },
-];
+]);
 
 /// Index of the CPU currently executing this code (MPIDR Aff0).
 #[inline]
@@ -95,12 +102,20 @@ pub fn cpu_index() -> usize {
     (boot::mpidr() & 0xFF) as usize
 }
 
+/// This CPU's record.  `current`/`switch_from` are only ever touched by the
+/// owning CPU (the `online` flag is atomic and may be read from any core).
 pub fn current_cpu() -> &'static PerCpu {
-    unsafe { &*core::ptr::addr_of!(CPUS[cpu_index()]) }
+    let idx = cpu_index();
+    debug_assert!(idx < MAX_CPUS);
+    unsafe { &*CPUS.get().cast::<PerCpu>().add(idx) }
 }
 
+/// Mutable access to this CPU's record.  See [`current_cpu`]: the raw
+/// element pointer keeps other cores' elements out of the borrow.
 pub fn current_cpu_mut() -> &'static mut PerCpu {
-    unsafe { &mut *core::ptr::addr_of_mut!(CPUS[cpu_index()]) }
+    let idx = cpu_index();
+    debug_assert!(idx < MAX_CPUS);
+    unsafe { &mut *CPUS.get().cast::<PerCpu>().add(idx) }
 }
 
 /// Scheduler slot this CPU is running right now.
@@ -132,21 +147,17 @@ pub fn take_switch_from() -> usize {
 }
 
 pub fn set_online(cpu: usize) {
-    unsafe {
-        core::ptr::addr_of!(CPUS[cpu].online)
-            .as_ref()
-            .unwrap()
-            .store(true, core::sync::atomic::Ordering::Release);
-    }
+    debug_assert!(cpu < MAX_CPUS);
+    let p = unsafe { &(*CPUS.get().cast::<PerCpu>().add(cpu)).online };
+    p.store(true, core::sync::atomic::Ordering::Release);
 }
 
 pub fn is_online(cpu: usize) -> bool {
-    unsafe {
-        core::ptr::addr_of!(CPUS[cpu].online)
-            .as_ref()
-            .unwrap()
-            .load(core::sync::atomic::Ordering::Acquire)
+    if cpu >= MAX_CPUS {
+        return false;
     }
+    let p = unsafe { &(*CPUS.get().cast::<PerCpu>().add(cpu)).online };
+    p.load(core::sync::atomic::Ordering::Acquire)
 }
 
 /// The scheduler slot that serves as CPU `cpu`'s idle fallback:

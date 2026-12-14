@@ -26,7 +26,8 @@ use tanix_libsys::abi::{
     M_DISPLAY_FLUSH, M_DISPLAY_GET_MODE, M_DISPLAY_MODE_REPLY, M_DISPLAY_TICK, M_WM_CLOSE,
     M_WM_CREATE, M_WM_CREATE_REPLY, M_WM_DONE, M_WM_FLUSH, M_WM_TICK, M_WM_TICK_REPLY,
 };
-use tanix_libsys::{sys, Message as M};
+use core::sync::atomic::{AtomicU32, Ordering};
+use tanix_libsys::{sync::SyncUnsafeCell, sys, Message as M};
 
 // ── Chrome geometry ───────────────────────────────────────────────────────────
 
@@ -80,18 +81,18 @@ impl Window {
     }
 }
 
-static mut WINDOWS: [Window; MAX_WINDOWS] = [Window::empty(); MAX_WINDOWS];
-static mut DISPLAY: u32 = 0;
-static mut SCREEN: (u32, u32) = (0, 0); // width, height
-static mut PTR: (u32, u32, u32) = (0, 0, 0); // x, y, buttons (last sampled)
-static mut DRAG: Option<(usize, u32, u32)> = None; // (slot, grab dx, grab dy)
-static mut NEXT_ID: u32 = 1;
-static mut CREATED: u32 = 0;
+static WINDOWS: SyncUnsafeCell<[Window; MAX_WINDOWS]> =
+    SyncUnsafeCell::new([Window::empty(); MAX_WINDOWS]);
+static DISPLAY: AtomicU32 = AtomicU32::new(0);
+static SCREEN: SyncUnsafeCell<(u32, u32)> = SyncUnsafeCell::new((0, 0)); // width, height
+static PTR: SyncUnsafeCell<(u32, u32, u32)> = SyncUnsafeCell::new((0, 0, 0)); // x, y, buttons
+static DRAG: SyncUnsafeCell<Option<(usize, u32, u32)>> = SyncUnsafeCell::new(None);
+static NEXT_ID: AtomicU32 = AtomicU32::new(1);
+static CREATED: AtomicU32 = AtomicU32::new(0);
 
-/// Mutable view over the window table (single-threaded — same idiom as the
-/// kernel's static scheduler).
+/// Mutable view over the window table (single-threaded server).
 fn windows() -> &'static mut [Window; MAX_WINDOWS] {
-    unsafe { &mut *core::ptr::addr_of_mut!(WINDOWS) }
+    unsafe { &mut *WINDOWS.get() }
 }
 
 /// Number of live windows.
@@ -137,7 +138,7 @@ fn on_title(w: &Window, px: u32, py: u32) -> bool {
 
 /// Move a window's content area, clamping it onto the desktop.
 fn clamp_move(slot: usize, nx: u32, ny: u32) {
-    let (sw, sh) = unsafe { SCREEN };
+    let (sw, sh) = unsafe { *SCREEN.get() };
     let w = &mut windows()[slot];
     w.x = nx.min(sw.saturating_sub(w.w + 2 * BORDER));
     w.y = ny.min(sh.saturating_sub(w.h + TITLE_H + 2 * BORDER));
@@ -176,10 +177,10 @@ fn dcall(mtype: u32, data: &[u32]) -> Message {
     for (i, v) in data.iter().take(8).enumerate() {
         m.data[i] = *v;
     }
-    sys::send(unsafe { DISPLAY }, &m);
+    sys::send(DISPLAY.load(Ordering::Relaxed), &m);
     // Receive ONLY from the display server: the reply must not be
     // starved by queued requests from other servers (M_WM_CREATE etc.).
-    let (_src, rep) = sys::receive(unsafe { DISPLAY } as i32);
+    let (_src, rep) = sys::receive(DISPLAY.load(Ordering::Relaxed) as i32);
     rep
 }
 
@@ -206,8 +207,8 @@ fn dtext(x: u32, y: u32, rgb: (u8, u8, u8), s: &str) {
     for (i, &b) in s.as_bytes().iter().take(16).enumerate() {
         m.data[4 + i / 4] |= (b as u32) << (8 * (i % 4));
     }
-    sys::send(unsafe { DISPLAY }, &m);
-    let (_src, _rep) = sys::receive(unsafe { DISPLAY } as i32);
+    sys::send(DISPLAY.load(Ordering::Relaxed), &m);
+    let (_src, _rep) = sys::receive(DISPLAY.load(Ordering::Relaxed) as i32);
 }
 
 // ── Compositing ───────────────────────────────────────────────────────────────
@@ -231,7 +232,7 @@ fn dtext(x: u32, y: u32, rgb: (u8, u8, u8), s: &str) {
 fn composite() {
     use tanix_libsys::abi::M_DISPLAY_FLUSH;
 
-    let (sw, sh) = unsafe { SCREEN };
+    let (sw, sh) = unsafe { *SCREEN.get() };
 
     // Compute the dirty bounding rect across all dirty windows (including
     // chrome) and the cursor region.
@@ -259,7 +260,7 @@ fn composite() {
 
     // Always include the cursor region in the dirty rect (it moves on every
     // M_WM_TICK so its previous and new positions must both be repainted).
-    let (px, py, _) = unsafe { PTR };
+    let (px, py, _) = unsafe { *PTR.get() };
     if px != u32::MAX {
         let cx0 = px.saturating_sub(5);
         let cy0 = py.saturating_sub(5);
@@ -342,8 +343,8 @@ fn composite() {
     m.data[1] = dy0;
     m.data[2] = dx1 - dx0; // dirty rect width
     m.data[3] = dy1 - dy0; // dirty rect height
-    sys::send(unsafe { DISPLAY }, &m);
-    let (_src, _rep) = sys::receive(unsafe { DISPLAY } as i32);
+    sys::send(DISPLAY.load(Ordering::Relaxed), &m);
+    let (_src, _rep) = sys::receive(DISPLAY.load(Ordering::Relaxed) as i32);
 }
 
 // ── Service loop ──────────────────────────────────────────────────────────────
@@ -372,14 +373,15 @@ fn serve_create(src: u32, msg: &Message) {
     match slot {
         None => reply(src, M_WM_CREATE_REPLY, &[0, 0, 0, 0, 0, 0]),
         Some(slot) => {
-            let (sw, _sh) = unsafe { SCREEN };
-            let col = unsafe { CREATED } % 3;
-            let row = unsafe { CREATED } / 3;
+            let (sw, _sh) = unsafe { *SCREEN.get() };
+            let created = CREATED.load(Ordering::Relaxed);
+            let col = created % 3;
+            let row = created / 3;
             let x = (40 + col * (w + 24)).min(sw.saturating_sub(w + 2 * BORDER));
             let y = 56 + row * (h + 48);
 
             let mut wd = Window {
-                id: unsafe { NEXT_ID },
+                id: NEXT_ID.load(Ordering::Relaxed),
                 app: src,
                 x,
                 y,
@@ -399,10 +401,8 @@ fn serve_create(src: u32, msg: &Message) {
                 wd.title_len = i as u32 + 1;
             }
             windows()[slot] = wd;
-            unsafe {
-                NEXT_ID += 1;
-                CREATED += 1;
-            }
+            NEXT_ID.fetch_add(1, Ordering::Relaxed);
+            CREATED.fetch_add(1, Ordering::Relaxed);
             let id = windows()[slot].id;
             reply(src, M_WM_CREATE_REPLY, &[id, x, y, w, h, 1]);
             mark_all_dirty(); // new window requires full desktop repaint
@@ -437,13 +437,13 @@ fn serve_tick(src: u32, msg: &Message) {
     // Sample the tablet through the display server.
     let rep = dcall(M_DISPLAY_TICK, &[]);
     let (px, py, pb) = (rep.data[0], rep.data[1], rep.data[2]);
-    let prev_pb = unsafe { PTR.2 };
-    unsafe { PTR = (px, py, pb) }
+    let prev_pb = unsafe { (*PTR.get()).2 };
+    unsafe { *PTR.get() = (px, py, pb) }
 
     let mut recomposite = false;
 
     // Drag / raise state machine.
-    if let Some((dslot, off_x, off_y)) = unsafe { DRAG } {
+    if let Some((dslot, off_x, off_y)) = unsafe { *DRAG.get() } {
         if pb & 1 == 1 {
             // Continue dragging: mark the dragged window (and all windows
             // it may have uncovered/covered) dirty so the compositor
@@ -452,7 +452,7 @@ fn serve_tick(src: u32, msg: &Message) {
             mark_all_dirty(); // position changed — neighboring windows affected
             recomposite = true;
         } else {
-            unsafe { DRAG = None }
+            unsafe { *DRAG.get() = None }
         }
     } else if pb & 1 == 1 && prev_pb & 1 == 0 {
         // Press edge: interact with the topmost window under the cursor.
@@ -464,11 +464,11 @@ fn serve_tick(src: u32, msg: &Message) {
                 raise(hit);
                 mark_all_dirty(); // z-order changed
                 let off = (windows()[hit].x, windows()[hit].y);
-                unsafe { DRAG = Some((hit, px.saturating_sub(off.0), py.saturating_sub(off.1))) }
+                unsafe { *DRAG.get() = Some((hit, px.saturating_sub(off.0), py.saturating_sub(off.1))) }
                 recomposite = true;
             } else if on_tb {
                 let off = (windows()[hit].x, windows()[hit].y);
-                unsafe { DRAG = Some((hit, px.saturating_sub(off.0), py.saturating_sub(off.1))) }
+                unsafe { *DRAG.get() = Some((hit, px.saturating_sub(off.0), py.saturating_sub(off.1))) }
             } else if hit != n - 1 {
                 // Click anywhere raises the window to the top.
                 raise(hit);
@@ -513,11 +513,11 @@ fn serve_close(src: u32, msg: &Message) {
                 windows()[i] = windows()[i + 1];
             }
             windows()[n.saturating_sub(1)] = Window::empty();
-            if let Some((ds, _, _)) = unsafe { DRAG } {
+            if let Some((ds, _, _)) = unsafe { *DRAG.get() } {
                 // Clear drag only when the window being dragged is the one
                 // being closed — not any window with a higher slot index.
                 if ds == slot {
-                    unsafe { DRAG = None }
+                    unsafe { *DRAG.get() = None }
                 }
             }
             ok = true;
@@ -541,7 +541,7 @@ pub extern "C" fn server_main(_info: *const BootInfo) -> ! {
             let _ = sys::receive(M_ANY);
         }
     }
-    unsafe { DISPLAY = display as u32 }
+    DISPLAY.store(display as u32, Ordering::Relaxed);
 
     let mode = dcall(M_DISPLAY_GET_MODE, &[]);
     if mode.mtype != M_DISPLAY_MODE_REPLY {
@@ -551,11 +551,11 @@ pub extern "C" fn server_main(_info: *const BootInfo) -> ! {
         }
     }
     unsafe {
-        SCREEN = (mode.data[0], mode.data[1]);
-        PTR = (u32::MAX, u32::MAX, 0);
+        *SCREEN.get() = (mode.data[0], mode.data[1]);
+        *PTR.get() = (u32::MAX, u32::MAX, 0);
     }
     {
-        let (sw, sh) = unsafe { SCREEN };
+        let (sw, sh) = unsafe { *SCREEN.get() };
         let mut s = tanix_libsys::fmt::StrBuf::new();
         s.push_str("wm: desktop ");
         s.push_dec32(sw);
@@ -569,7 +569,7 @@ pub extern "C" fn server_main(_info: *const BootInfo) -> ! {
     // Force a full background fill on startup even though there are no dirty
     // windows yet (the damage system would skip it otherwise).
     {
-        let (sw, sh) = unsafe { SCREEN };
+        let (sw, sh) = unsafe { *SCREEN.get() };
         dfill(0, 0, sw, sh, BG);
         let _ = dcall(M_DISPLAY_FLUSH, &[]);
     }

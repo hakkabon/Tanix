@@ -40,6 +40,7 @@ use tanix_libsys::abi::{
     M_CAN_RECV, M_CAN_RECV_CONT, M_CAN_RESET, M_CAN_SEND, M_CAN_SEND_CONT, M_CAN_STATUS,
     M_CAN_SUBSCRIBE, M_CAN_UNSUBSCRIBE,
 };
+use tanix_libsys::sync::SyncUnsafeCell;
 use tanix_libsys::sys;
 
 // ── Resource limits (fixed tables, no heap) ─────────────────────────────────
@@ -260,12 +261,12 @@ struct State {
 }
 
 // The single static instance (single-threaded cooperative server).
-static mut STATE: Option<State> = None;
+static STATE: SyncUnsafeCell<Option<State>> = SyncUnsafeCell::new(None);
 
 fn state() -> &'static mut State {
-    // `addr_of_mut!` avoids creating a reference to the mutable static
-    // (static_mut_refs); the Option's as_mut is the only borrow taken.
-    unsafe { (*core::ptr::addr_of_mut!(STATE)).as_mut().unwrap() }
+    // Single-threaded server: `server_main` installs the state before the
+    // receive loop and no other context touches it afterwards.
+    unsafe { (*STATE.get()).as_mut().unwrap() }
 }
 
 // ── Message helpers ─────────────────────────────────────────────────────────
@@ -1132,7 +1133,7 @@ pub extern "C" fn server_main(_info: *const BootInfo) -> ! {
     sys::log(0, "can: up (SLCAN-binary loopback)");
 
     unsafe {
-        STATE = Some(State {
+        *STATE.get() = Some(State {
             channels: [Channel::empty(); MAX_CHANNELS],
             next_chan: 1,
             configured: false,

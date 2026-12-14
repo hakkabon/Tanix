@@ -14,6 +14,7 @@
 //! a proper wait queue per endpoint.
 
 use super::{EndpointId, Message, MSG_MAX_BYTES};
+use crate::sync::SyncUnsafeCell;
 
 // ── Channel state machine ─────────────────────────────────────────────────────
 
@@ -134,29 +135,21 @@ impl ChannelTable {
     }
 }
 
-/// Global channel table.
-static mut CHANNEL_TABLE: ChannelTable = ChannelTable::new();
+/// Global channel table.  The IPC entry points are only reached from the
+/// scheduler-serialized syscall path (single core at a time).
+static CHANNEL_TABLE: SyncUnsafeCell<ChannelTable> = SyncUnsafeCell::new(ChannelTable::new());
 
 /// Create a new IPC channel.  Returns the endpoint ID.
 pub fn channel_create() -> Option<EndpointId> {
-    unsafe { (*core::ptr::addr_of_mut!(CHANNEL_TABLE)).create() }
+    unsafe { (*CHANNEL_TABLE.get()).create() }
 }
 
 /// Non-blocking send.  Returns `Ok` when the message is accepted.
 pub fn channel_send(id: EndpointId, msg: Message) -> Result<(), ()> {
-    unsafe {
-        (*core::ptr::addr_of_mut!(CHANNEL_TABLE))
-            .get_mut(id)
-            .ok_or(())?
-            .try_send(msg)
-    }
+    unsafe { (*CHANNEL_TABLE.get()).get_mut(id).ok_or(())?.try_send(msg) }
 }
 
 /// Non-blocking receive.  Returns `Some(msg)` when a message is available.
 pub fn channel_recv(id: EndpointId, receiver: EndpointId) -> Option<Message> {
-    unsafe {
-        (*core::ptr::addr_of_mut!(CHANNEL_TABLE))
-            .get_mut(id)?
-            .try_recv(receiver)
-    }
+    unsafe { (*CHANNEL_TABLE.get()).get_mut(id)?.try_recv(receiver) }
 }

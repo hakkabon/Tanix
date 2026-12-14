@@ -13,6 +13,7 @@
 use core::alloc::{GlobalAlloc, Layout};
 use core::ptr;
 
+use crate::sync::SyncUnsafeCell;
 use crate::sys;
 
 /// Size of a block header (fits a `size` + free-list `next` pointer).
@@ -171,18 +172,20 @@ fn block_size(layout: Layout) -> usize {
     total.next_multiple_of(HEADER)
 }
 
-static mut HEAP: Heap = Heap::new();
+/// Single-threaded server allocator; the global allocator may be called
+/// re-entrantly by formatting code, but never concurrently.
+static HEAP: SyncUnsafeCell<Heap> = SyncUnsafeCell::new(Heap::new());
 
 /// The global allocator installed for server binaries.
 pub struct TanixAlloc;
 
 unsafe impl GlobalAlloc for TanixAlloc {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        (*core::ptr::addr_of_mut!(HEAP)).alloc(layout)
+        (*HEAP.get()).alloc(layout)
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, _layout: Layout) {
-        (*core::ptr::addr_of_mut!(HEAP)).free(ptr)
+        (*HEAP.get()).free(ptr)
     }
 }
 

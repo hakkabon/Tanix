@@ -12,15 +12,15 @@ use tanix_libsys::abi::{
     BootInfo, Message, M_ANY, M_PM_EXEC, M_PM_EXEC_REPLY, M_PM_EXIT, M_PM_EXIT_REPLY,
     M_PM_NOTIFY_EXIT,
 };
-use tanix_libsys::{fmt::StrBuf, sys};
+use tanix_libsys::{fmt::StrBuf, sync::SyncUnsafeCell, sys};
 
 /// (pid → parent) records for tasks spawned via `M_PM_EXEC`.  A dying task's
 /// parent is the one that asked pm to exec it (init for the demo worker).
-static mut PARENTS: [(u32, u32); 8] = [(0, 0); 8];
+static PARENTS: SyncUnsafeCell<[(u32, u32); 8]> = SyncUnsafeCell::new([(0, 0); 8]);
 
 fn record_child(pid: u32, parent: u32) {
     // SAFETY: single-threaded cooperative execution.
-    let slots: &mut [(u32, u32); 8] = unsafe { &mut *core::ptr::addr_of_mut!(PARENTS) };
+    let slots: &mut [(u32, u32); 8] = unsafe { &mut *PARENTS.get() };
     for slot in slots.iter_mut() {
         if slot.0 == 0 {
             *slot = (pid, parent);
@@ -31,7 +31,7 @@ fn record_child(pid: u32, parent: u32) {
 
 fn parent_of(pid: u32) -> u32 {
     // SAFETY: single-threaded cooperative execution.
-    let slots: &[(u32, u32); 8] = unsafe { &*core::ptr::addr_of!(PARENTS) };
+    let slots: &[(u32, u32); 8] = unsafe { &*PARENTS.get() };
     for (child, parent) in slots.iter() {
         if *child == pid {
             return *parent;

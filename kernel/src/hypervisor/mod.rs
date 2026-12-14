@@ -214,6 +214,9 @@ pub trait Hypervisor {
 use backend::BARE;
 #[cfg(feature = "gunyah")]
 use backend::GunyahBackend;
+#[cfg(feature = "gunyah")]
+use crate::sync::SyncUnsafeCell;
+use core::sync::atomic::{AtomicU8, Ordering};
 
 /// One backend instance per implementation, initialised at build time.
 ///
@@ -224,10 +227,10 @@ use backend::GunyahBackend;
 /// yield entry (which must not go through the trait object) can reach the
 /// exact instance `vcpu_run` switched out of.
 #[cfg(feature = "gunyah")]
-static mut GUNYAH: GunyahBackend = GunyahBackend::new();
+static GUNYAH: SyncUnsafeCell<GunyahBackend> = SyncUnsafeCell::new(GunyahBackend::new());
 
 /// Backend selection: 0 = undetected, 1 = bare-metal, 2 = Gunyah.
-static mut SELECTED: u8 = 0;
+static SELECTED: AtomicU8 = AtomicU8::new(0);
 
 /// Decide which backend is present.  Run once at boot.
 fn select_backend() -> u8 {
@@ -247,18 +250,26 @@ fn select_backend() -> u8 {
 ///   2. Bare-metal — always available as a fallback; the kernel acts as its
 ///      own VMM using cooperative vCPU switching.
 pub fn detect_backend() -> &'static mut dyn Hypervisor {
-    unsafe {
-        if SELECTED == 0 {
-            SELECTED = select_backend();
-        }
-        #[cfg(feature = "gunyah")]
-        if SELECTED == 2 {
-            log::info!("hypervisor: Gunyah detected");
-            return &mut *core::ptr::addr_of_mut!(GUNYAH);
-        }
-        log::info!("hypervisor: bare-metal backend selected");
-        &mut *core::ptr::addr_of_mut!(BARE)
+    let selected = SELECTED.load(Ordering::Relaxed);
+    let selected = if selected == 0 {
+        let detected = select_backend();
+        SELECTED.store(detected, Ordering::Relaxed);
+        detected
+    } else {
+        selected
+    };
+    #[cfg(feature = "gunyah")]
+    if selected == 2 {
+        log::info!("hypervisor: Gunyah detected");
+        // SAFETY: boot probe selects one backend; the vCPU/service path that
+        // uses it is single-threaded on the tenant-hosting CPU.
+        return unsafe { &mut *GUNYAH.get() };
     }
+    #[cfg(not(feature = "gunyah"))]
+    let _ = selected;
+    log::info!("hypervisor: bare-metal backend selected");
+    // SAFETY: as above — the caller must not keep two live `&mut` backends.
+    unsafe { &mut *BARE.get() }
 }
 
 /// Return the already-detected backend.
