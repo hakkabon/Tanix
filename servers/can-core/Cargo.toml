@@ -1,0 +1,7 @@
+[package]
+name = "tanix-can-core"
+version.workspace = true
+edition.workspace = true
+description = "Host-testable SLCAN-binary codec and CAN server state machine"
+
+[dependencies]

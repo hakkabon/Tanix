@@ -5,4 +5,5 @@ edition.workspace = true
 description = "Tanix Phase-26 CAN server — CAN-FD over the STM32 co-processor link, served over IPC"
 
 [dependencies]
+tanix-can-core = { path = "../can-core" }
 tanix-libsys = { path = "../libtanix-sys" }

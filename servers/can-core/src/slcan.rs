@@ -137,7 +137,7 @@ pub fn crc16(buf: &[u8]) -> u16 {
 // ── Typed frame values ──────────────────────────────────────────────────────
 
 /// A decoded frame off the wire (or one about to be encoded).
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Frame {
     /// CAN data frame (either direction).  Remote frames carry `CAN_RTR`
     /// in `can_id` and have an empty payload.
@@ -377,6 +377,12 @@ impl Decoder {
     }
 }
 
+impl Default for Decoder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Decode a validated frame body (type byte + payload) into a `Frame`.
 fn decode_payload(type_byte: u8, plen: usize, p: &[u8]) -> Option<Frame> {
     let type_nibble = type_byte & 0x0F;
@@ -443,4 +449,514 @@ fn decode_can_payload(fd: bool, remote: bool, plen: usize, p: &[u8]) -> Option<F
         data_len,
         fd,
     })
+}
+
+// ── Boot / host self-test ───────────────────────────────────────────────────
+
+/// Decode a complete byte slice with a fresh decoder.
+pub fn decode_once(bytes: &[u8]) -> Option<Frame> {
+    let mut dec = Decoder::new();
+    let mut got = None;
+    for &b in bytes {
+        if let Some(f) = dec.feed(b) {
+            got = Some(f);
+        }
+    }
+    got
+}
+
+/// Codec self-test: classic and 64-byte CAN-FD data frames, ACK/STATUS/ERROR
+/// device frames, and CRC rejection.  Called at boot by the CAN server and
+/// reused as a host unit test.
+pub fn self_test() -> bool {
+    use crate::abi::CAN_IDE;
+
+    let mut ok = true;
+
+    // Classic 8-byte data frame, standard ID.
+    let data = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88];
+    let mut wire = [0u8; MAX_FRAME];
+    let n = encode_data(0x0C0, 8, &data, false, &mut wire);
+    match decode_once(&wire[..n]) {
+        Some(Frame::Data {
+            can_id,
+            dlc,
+            data: rdata,
+            data_len,
+            fd,
+        }) => {
+            ok &= can_id == 0x0C0 && dlc == 8 && data_len == 8 && !fd && rdata[..8] == data;
+        }
+        _ => ok = false,
+    }
+
+    // Maximum CAN-FD frame: 64-byte payload, extended ID, FD/BRS flag.
+    let mut fd_data = [0u8; 64];
+    for (i, b) in fd_data.iter_mut().enumerate() {
+        *b = i as u8;
+    }
+    let n = encode_data(CAN_IDE | 0x1AB_CDE, 15, &fd_data, true, &mut wire);
+    match decode_once(&wire[..n]) {
+        Some(Frame::Data {
+            can_id,
+            dlc,
+            data: rdata,
+            data_len,
+            fd,
+        }) => {
+            ok &= can_id == (CAN_IDE | 0x1AB_CDE)
+                && dlc == 15
+                && data_len == 64
+                && fd
+                && rdata[..64] == fd_data;
+        }
+        _ => ok = false,
+    }
+
+    // Device→host frame decoders used by the real UART path.
+    let n = encode_ack(0x0C0, 7, ACK_RESULT_OK, &mut wire);
+    match decode_once(&wire[..n]) {
+        Some(Frame::Ack {
+            can_id,
+            seq,
+            result,
+        }) => {
+            ok &= can_id == 0x0C0 && seq == 7 && result == ACK_RESULT_OK;
+        }
+        _ => ok = false,
+    }
+    let n = encode_status(0, 1, 2, 3, 4, 5, &mut wire);
+    match decode_once(&wire[..n]) {
+        Some(Frame::Status {
+            bus_state,
+            tx_err,
+            rx_err,
+            rx_frames,
+            tx_frames,
+            error_count,
+        }) => {
+            ok &= bus_state == 0
+                && tx_err == 1
+                && rx_err == 2
+                && rx_frames == 3
+                && tx_frames == 4
+                && error_count == 5;
+        }
+        _ => ok = false,
+    }
+    let n = encode_error(0x81, 9, 10, 2, &mut wire);
+    match decode_once(&wire[..n]) {
+        Some(Frame::Error {
+            flags,
+            tx_err,
+            rx_err,
+            bus_state,
+        }) => {
+            ok &= flags == 0x81 && tx_err == 9 && rx_err == 10 && bus_state == 2;
+        }
+        _ => ok = false,
+    }
+
+    // CRC corruption check: flip one payload bit, expect a decode failure.
+    let n = encode_data(0x0C0, 8, &data, false, &mut wire);
+    let mut bad = wire;
+    bad[4] ^= 0x01;
+    let corrupted_ok = decode_once(&bad[..n]).is_none();
+
+    ok && corrupted_ok
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::vec::Vec;
+
+    fn decode_all(dec: &mut Decoder, bytes: &[u8]) -> Vec<Frame> {
+        let mut out = Vec::new();
+        for &b in bytes {
+            if let Some(f) = dec.feed(b) {
+                out.push(f);
+            }
+        }
+        out
+    }
+
+    /// Encode an arbitrary (possibly malformed) frame body with a valid CRC.
+    fn raw(type_byte: u8, payload: &[u8]) -> Vec<u8> {
+        let mut wire = [0u8; MAX_FRAME];
+        let n = encode_frame(type_byte, payload, &mut wire);
+        wire[..n].to_vec()
+    }
+
+    fn can_payload(can_id: u32, dlc: u8, data: &[u8]) -> Vec<u8> {
+        let mut p = Vec::new();
+        p.extend_from_slice(&can_id.to_le_bytes());
+        p.push(dlc);
+        p.extend_from_slice(data);
+        p
+    }
+
+    #[test]
+    fn crc_matches_ccitt_false_reference_vector() {
+        // CRC-16/CCITT-FALSE check value for "123456789".
+        assert_eq!(crc16(b"123456789"), 0x29B1);
+    }
+
+    #[test]
+    fn dlc_and_byte_counts_round_trip() {
+        let table = [
+            (0, 0),
+            (1, 1),
+            (8, 8),
+            (9, 12),
+            (10, 16),
+            (11, 20),
+            (12, 24),
+            (13, 32),
+            (14, 48),
+            (15, 64),
+        ];
+        for (dlc, bytes) in table {
+            assert_eq!(dlc_to_bytes(dlc), bytes, "dlc {dlc}");
+            assert_eq!(bytes_to_dlc(bytes), dlc, "bytes {bytes}");
+        }
+        assert_eq!(dlc_to_bytes(16), 0);
+        assert_eq!(bytes_to_dlc(9), 9);
+        assert_eq!(bytes_to_dlc(64), 15);
+    }
+
+    #[test]
+    fn classic_data_frame_round_trip() {
+        let data = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88];
+        let mut wire = [0u8; MAX_FRAME];
+        let n = encode_data(0x0C0, 8, &data, false, &mut wire);
+
+        assert_eq!(n, 3 + 5 + 8 + 2);
+        assert_eq!(wire[0], SOF);
+        assert_eq!(wire[1], DIR_HOST_TO_DEVICE | TYPE_DATA);
+        assert_eq!(wire[2], 13);
+        assert_eq!(
+            decode_once(&wire[..n]),
+            Some(Frame::Data {
+                can_id: 0x0C0,
+                dlc: 8,
+                data: {
+                    let mut d = [0u8; DATA_MAX_DATA];
+                    d[..8].copy_from_slice(&data);
+                    d
+                },
+                data_len: 8,
+                fd: false,
+            })
+        );
+    }
+
+    #[test]
+    fn extended_fd_frame_round_trip() {
+        let mut data = [0u8; 64];
+        for (i, b) in data.iter_mut().enumerate() {
+            *b = i as u8;
+        }
+        let id = CAN_IDE | 0x1AB_CDE;
+        let mut wire = [0u8; MAX_FRAME];
+        let n = encode_data(id, 15, &data, true, &mut wire);
+        assert_eq!(wire[1], DIR_HOST_TO_DEVICE | FLAG_FD | TYPE_DATA);
+        assert_eq!(wire[2], 5 + 64);
+
+        match decode_once(&wire[..n]) {
+            Some(Frame::Data {
+                can_id,
+                dlc,
+                data: got,
+                data_len,
+                fd,
+            }) => {
+                assert_eq!(can_id, id);
+                assert_eq!(dlc, 15);
+                assert_eq!(data_len, 64);
+                assert!(fd);
+                assert_eq!(&got[..], &data[..]);
+            }
+            other => panic!("unexpected decode: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn remote_frame_round_trip() {
+        let id = CAN_IDE | 0x123 | CAN_RTR;
+        let mut wire = [0u8; MAX_FRAME];
+        let n = encode_data(id, 4, &[], false, &mut wire);
+        assert_eq!(wire[1], DIR_HOST_TO_DEVICE | TYPE_REMOTE);
+        assert_eq!(
+            decode_once(&wire[..n]),
+            Some(Frame::Data {
+                can_id: id,
+                dlc: 4,
+                data: [0u8; DATA_MAX_DATA],
+                data_len: 0,
+                fd: false,
+            })
+        );
+    }
+
+    #[test]
+    fn device_frames_round_trip() {
+        let mut wire = [0u8; MAX_FRAME];
+
+        let n = encode_ack(0x0C0, 7, ACK_RESULT_BUS_OFF, &mut wire);
+        assert_eq!(
+            decode_once(&wire[..n]),
+            Some(Frame::Ack {
+                can_id: 0x0C0,
+                seq: 7,
+                result: ACK_RESULT_BUS_OFF,
+            })
+        );
+
+        let n = encode_status(2, 9, 10, 11, 12, 13, &mut wire);
+        assert_eq!(
+            decode_once(&wire[..n]),
+            Some(Frame::Status {
+                bus_state: 2,
+                tx_err: 9,
+                rx_err: 10,
+                rx_frames: 11,
+                tx_frames: 12,
+                error_count: 13,
+            })
+        );
+
+        let n = encode_error(0x81, 3, 4, 1, &mut wire);
+        assert_eq!(
+            decode_once(&wire[..n]),
+            Some(Frame::Error {
+                flags: 0x81,
+                tx_err: 3,
+                rx_err: 4,
+                bus_state: 1,
+            })
+        );
+
+        let n = encode_config(500_000, 2_000_000, 0b101, &mut wire);
+        assert_eq!(decode_once(&wire[..n]), None); // host→device config is not decoded
+
+        let n = encode_reset(&mut wire);
+        assert_eq!(n, 5);
+        assert_eq!(decode_once(&wire[..n]), None);
+    }
+
+    #[test]
+    fn encoder_rejects_invalid_input() {
+        let mut wire = [0u8; MAX_FRAME];
+
+        // Reserved ID bit.
+        assert_eq!(encode_data(1 << 31, 0, &[], false, &mut wire), 0);
+        // Standard frame with more than 11 ID bits.
+        assert_eq!(encode_data(0x800, 0, &[], false, &mut wire), 0);
+        // DLC out of range.
+        assert_eq!(encode_data(0x100, 16, &[], true, &mut wire), 0);
+        // Classic frame with an FD-length DLC.
+        assert_eq!(encode_data(0x100, 9, &[0; 12], false, &mut wire), 0);
+        // Data length must match the DLC byte count.
+        assert_eq!(encode_data(0x100, 8, &[0; 7], false, &mut wire), 0);
+        assert_eq!(encode_data(0x100, 2, &[0; 3], false, &mut wire), 0);
+        // Remote frames carry no payload bytes.
+        assert_eq!(encode_data(0x100 | CAN_RTR, 0, &[1], false, &mut wire), 0);
+        // A 64-byte FD frame needs all 64 bytes.
+        assert_eq!(encode_data(0x100, 15, &[0; 63], true, &mut wire), 0);
+    }
+
+    #[test]
+    fn decoder_rejects_bad_crc() {
+        let data = [1, 2, 3, 4];
+        let mut wire = [0u8; MAX_FRAME];
+        let n = encode_data(0x123, 4, &data, false, &mut wire);
+        wire[n - 1] ^= 0x01;
+        assert_eq!(decode_once(&wire[..n]), None);
+    }
+
+    #[test]
+    fn decoder_rejects_oversized_length_header() {
+        let mut dec = Decoder::new();
+        assert_eq!(dec.feed(SOF), None);
+        assert_eq!(dec.feed(DIR_HOST_TO_DEVICE | TYPE_DATA), None);
+        assert_eq!(dec.feed(MAX_PAYLOAD as u8 + 1), None);
+
+        // The decoder must resynchronise on the next SOF.
+        let mut wire = [0u8; MAX_FRAME];
+        let n = encode_data(0x100, 1, &[0x42], false, &mut wire);
+        let frames = decode_all(&mut dec, &wire[..n]);
+        assert_eq!(frames.len(), 1);
+    }
+
+    #[test]
+    fn decoder_skips_inter_frame_garbage() {
+        let mut wire = [0u8; MAX_FRAME];
+        let n = encode_data(0x0C0, 8, &[0; 8], false, &mut wire);
+
+        let mut dec = Decoder::new();
+        assert_eq!(dec.feed(0x00), None);
+        assert_eq!(dec.feed(0x55), None);
+        assert_eq!(dec.feed(0xFF), None);
+        let frames = decode_all(&mut dec, &wire[..n]);
+        assert!(matches!(
+            frames.as_slice(),
+            [Frame::Data { can_id: 0x0C0, .. }]
+        ));
+    }
+
+    #[test]
+    fn decoder_resynchronises_after_corruption() {
+        let mut good = [0u8; MAX_FRAME];
+        let n = encode_data(0x0C0, 2, &[7, 8], false, &mut good);
+
+        let mut bad = good;
+        bad[4] ^= 0x80;
+
+        let mut stream = Vec::new();
+        stream.extend_from_slice(&bad[..n]);
+        stream.extend_from_slice(&good[..n]);
+
+        let frames = decode_all(&mut Decoder::new(), &stream);
+        assert_eq!(frames.len(), 1);
+        assert!(matches!(
+            &frames[0],
+            Frame::Data {
+                can_id: 0x0C0,
+                data_len: 2,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn reset_discards_a_partial_frame() {
+        let mut wire = [0u8; MAX_FRAME];
+        let n = encode_data(0x321, 8, &[9; 8], false, &mut wire);
+
+        let mut dec = Decoder::new();
+        for &b in &wire[..n / 2] {
+            assert_eq!(dec.feed(b), None);
+        }
+        dec.reset();
+        let frames = decode_all(&mut dec, &wire[..n]);
+        assert_eq!(frames.len(), 1);
+    }
+
+    #[test]
+    fn decoder_handles_back_to_back_frames_and_sof_in_payload() {
+        let mut a = [0u8; MAX_FRAME];
+        let an = encode_data(0x101, 4, &[SOF, SOF, 0xAA, 0x55], false, &mut a);
+        let mut b = [0u8; MAX_FRAME];
+        let bn = encode_ack(0x101, 3, ACK_RESULT_OK, &mut b);
+
+        let mut stream = Vec::new();
+        stream.extend_from_slice(&a[..an]);
+        stream.extend_from_slice(&b[..bn]);
+
+        let frames = decode_all(&mut Decoder::new(), &stream);
+        assert_eq!(frames.len(), 2);
+        assert!(matches!(
+            &frames[0],
+            Frame::Data {
+                can_id: 0x101,
+                data_len: 4,
+                ..
+            }
+        ));
+        assert!(matches!(
+            &frames[1],
+            Frame::Ack {
+                can_id: 0x101,
+                seq: 3,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn decoder_rejects_malformed_can_payloads() {
+        // Standard frame with more than 11 ID bits.
+        assert_eq!(
+            decode_once(&raw(
+                DIR_HOST_TO_DEVICE | TYPE_DATA,
+                &can_payload(0x800, 0, &[])
+            )),
+            None
+        );
+        // Reserved ID bit.
+        assert_eq!(
+            decode_once(&raw(
+                DIR_HOST_TO_DEVICE | TYPE_DATA,
+                &can_payload(1 << 31, 0, &[])
+            )),
+            None
+        );
+        // DATA frame carrying the RTR marker.
+        assert_eq!(
+            decode_once(&raw(
+                DIR_HOST_TO_DEVICE | TYPE_DATA,
+                &can_payload(0x100 | CAN_RTR, 0, &[])
+            )),
+            None
+        );
+        // Remote frame with payload bytes.
+        assert_eq!(
+            decode_once(&raw(
+                DIR_HOST_TO_DEVICE | TYPE_REMOTE,
+                &can_payload(0x100, 2, &[1, 2])
+            )),
+            None
+        );
+        // Classic frame with an FD-length DLC.
+        assert_eq!(
+            decode_once(&raw(
+                DIR_HOST_TO_DEVICE | TYPE_DATA,
+                &can_payload(0x100, 9, &[0; 12])
+            )),
+            None
+        );
+        // DLC byte count does not match the payload length.
+        assert_eq!(
+            decode_once(&raw(
+                DIR_HOST_TO_DEVICE | TYPE_DATA,
+                &can_payload(0x100, 2, &[0xAA])
+            )),
+            None
+        );
+        // DLC > 15.
+        assert_eq!(
+            decode_once(&raw(
+                DIR_HOST_TO_DEVICE | TYPE_DATA,
+                &can_payload(0x100, 16, &[])
+            )),
+            None
+        );
+    }
+
+    #[test]
+    fn decoder_rejects_malformed_device_payloads() {
+        assert_eq!(
+            decode_once(&raw(DIR_DEVICE_TO_HOST | TYPE_ACK, &[0; ACK_LEN - 1])),
+            None
+        );
+        assert_eq!(
+            decode_once(&raw(DIR_DEVICE_TO_HOST | TYPE_ERROR, &[0; ERROR_LEN - 1])),
+            None
+        );
+        assert_eq!(
+            decode_once(&raw(DIR_DEVICE_TO_HOST | TYPE_STATUS, &[0; STATUS_LEN - 1])),
+            None
+        );
+        // Unknown / unsupported type nibble.
+        assert_eq!(
+            decode_once(&raw(DIR_DEVICE_TO_HOST | TYPE_CONFIG, &[])),
+            None
+        );
+    }
+
+    #[test]
+    fn codec_self_test_passes() {
+        assert!(self_test());
+    }
 }

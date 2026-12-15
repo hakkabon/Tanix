@@ -181,6 +181,11 @@ lint:
 lint-all:
     cargo clippy --target {{TARGET}} -- -D warnings
 
+# Run host unit tests (pure no_std logic crates: CAN codec/state machine,
+# FAT16 parser).  These do not need QEMU or the kernel.
+test:
+    cargo test --package tanix-can-core --package tanix-libfs
+
 # Type-check without producing artifacts
 check:
     cargo check --package {{KERNEL_PKG}} --target {{TARGET}}

@@ -669,6 +669,13 @@ Open flags are `CAN_OPEN_TX_ENABLE` (bit 0) and
 (2), and `CAN_BUS_STOPPED` (3). Send/continuation reasons are exposed as
 `CAN_REASON_*`; see §3.4 for the current table.
 
+The pure SLCAN codec and IPC state machine live in `servers/can-core`
+(no syscalls, heap, or hardware dependency).  `servers/can/src/main.rs`
+asserts at compile time that the core's mirrored constants match
+`libtanix-sys`, and `cargo test -p tanix-can-core` (or `just test`) runs
+the host tests covering malformed frames, continuation reassembly,
+filters, overrun handling, and receive batching.
+
 ---
 
 ## 7. Integration sketch

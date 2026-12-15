@@ -34,6 +34,8 @@ jobs:
         run: just check
       - name: clippy (whole workspace, warnings as errors)
         run: just lint-all
+      - name: host unit tests (CAN codec/state machine, FAT16 parser)
+        run: just test
 
   # ── virt: build the SMP/socket server set + kernel, boot, assert ───────────
   virt-phase11-boot:
