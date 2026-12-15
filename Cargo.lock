@@ -86,6 +86,7 @@ name = "tanix-kernel"
 version = "0.1.0"
 dependencies = [
  "log",
+ "tanix-sched-core",
 ]
 
 [[package]]
@@ -160,6 +161,10 @@ dependencies = [
 
 [[package]]
 name = "tanix-rtos-guest"
+version = "0.1.0"
+
+[[package]]
+name = "tanix-sched-core"
 version = "0.1.0"
 
 [[package]]

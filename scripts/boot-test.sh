@@ -8,11 +8,18 @@
 #
 # Usage:
 #   scripts/boot-test.sh --machine virt --kernel <path> \
-#       [--smp N] [--timeout SEC] [--qemu-arg ARG]... \
+#       [--smp N] [--timeout SEC] [--log PATH] [--settle SEC] \
+#       [--forbid "marker"]... [--qemu-arg ARG]... \
 #       --expect "marker one" [--expect "marker two"]...
 #
 #   scripts/boot-test.sh --machine sbsa-ref --kernel <path> \
 #       [--sec-log <path>] --expect "marker" [--expect-sec "secure marker"]
+#
+# --log keeps the QEMU serial log at a known path (the SMP stress job
+# points every iteration at its own file).  --forbid fails if a marker
+# appears; --settle waits that many seconds after the expected markers
+# before scanning, so a panic during the first moments of runtime is
+# caught too.
 #
 # Exit status: 0 if every --expect / --expect-sec marker appeared before
 # the timeout, 1 otherwise. QEMU is always killed on exit.
@@ -24,8 +31,11 @@ KERNEL=""
 SMP=""
 TIMEOUT=90
 SEC_LOG=""
+LOG_PATH=""
+SETTLE=0
 declare -a EXPECT=()
 declare -a EXPECT_SEC=()
+declare -a FORBID=()
 declare -a QEMU_EXTRA=()
 
 while [[ $# -gt 0 ]]; do
@@ -35,8 +45,11 @@ while [[ $# -gt 0 ]]; do
         --smp) SMP="$2"; shift 2 ;;
         --timeout) TIMEOUT="$2"; shift 2 ;;
         --sec-log) SEC_LOG="$2"; shift 2 ;;
+        --log) LOG_PATH="$2"; shift 2 ;;
+        --settle) SETTLE="$2"; shift 2 ;;
         --expect) EXPECT+=("$2"); shift 2 ;;
         --expect-sec) EXPECT_SEC+=("$2"); shift 2 ;;
+        --forbid) FORBID+=("$2"); shift 2 ;;
         --qemu-arg) QEMU_EXTRA+=("$2"); shift 2 ;;
         *) echo "error: unknown argument '$1'" >&2; exit 2 ;;
     esac
@@ -51,7 +64,13 @@ if [[ "${#EXPECT[@]}" -eq 0 && "${#EXPECT_SEC[@]}" -eq 0 ]]; then
     exit 2
 fi
 
-LOG="$(mktemp -t tanix-boot-test.XXXXXX)"
+if [[ -n "${LOG_PATH}" ]]; then
+    mkdir -p "$(dirname "${LOG_PATH}")"
+    LOG="${LOG_PATH}"
+    : >"${LOG}"
+else
+    LOG="$(mktemp -t tanix-boot-test.XXXXXX)"
+fi
 [[ -n "${SEC_LOG}" ]] && rm -f "${SEC_LOG}"
 
 declare -a QEMU_ARGS=()
@@ -120,6 +139,23 @@ if [[ ${#EXPECT_SEC[@]} -gt 0 ]]; then
         else
             echo "FAIL: secure-console marker '${marker}' not seen within ${TIMEOUT}s"
             FAIL=$((FAIL + 1))
+        fi
+    done
+fi
+
+if [[ ${#FORBID[@]} -gt 0 ]]; then
+    # Let the kernel run for a moment after the last expected marker so a
+    # panic in the first post-boot scheduling rounds is observed too.
+    if [[ "${SETTLE}" -gt 0 ]]; then
+        sleep "${SETTLE}"
+    fi
+    for marker in "${FORBID[@]}"; do
+        if grep -qF "${marker}" "${LOG}" 2>/dev/null; then
+            echo "FAIL: forbidden marker '${marker}' appeared"
+            FAIL=$((FAIL + 1))
+        else
+            echo "PASS: forbidden marker '${marker}' absent"
+            PASS=$((PASS + 1))
         fi
     done
 fi

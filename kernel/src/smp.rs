@@ -164,11 +164,7 @@ pub fn is_online(cpu: usize) -> bool {
 ///   • CPU 0 → slot 0 (the kernel boot context, which halts when idle).
 ///   • CPU n → a dedicated per-CPU idle task slot (sched::task::IDLE_SLOT_BASE + n - 1).
 pub fn idle_slot(cpu: usize) -> usize {
-    if cpu == 0 {
-        0
-    } else {
-        crate::sched::task::IDLE_SLOT_BASE + cpu - 1
-    }
+    tanix_sched_core::idle_slot(crate::sched::task::IDLE_SLOT_BASE, cpu)
 }
 
 /// MPIDR value PSCI needs to address CPU `cpu` (QEMU `virt`: Aff0 only).

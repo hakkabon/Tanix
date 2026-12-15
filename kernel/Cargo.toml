@@ -40,3 +40,5 @@ gunyah = []
 [dependencies]
 # log facade — no_std compatible; backend registered in arch::aarch64::uart.
 log = { version = "0.4", default-features = false }
+# Pure scheduling policy (priority/RR/affinity selection), host-tested.
+tanix-sched-core = { path = "sched-core" }

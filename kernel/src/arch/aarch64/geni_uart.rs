@@ -344,6 +344,36 @@ pub fn getc() -> Option<u8> {
 
 // ── fmt::Write impl ───────────────────────────────────────────────────────────
 
+/// fmt sink used while `GENI_LOCK` is already held.
+struct LockedGeni;
+
+impl fmt::Write for LockedGeni {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        for &b in s.as_bytes() {
+            if b == b'\n' {
+                send_byte(b'\r');
+            }
+            send_byte(b);
+        }
+        Ok(())
+    }
+}
+
+/// Emit one complete `log` record atomically (mirrors the PL011 path).
+pub fn log_line(level: &str, args: fmt::Arguments<'_>) {
+    use core::fmt::Write as _;
+    let daif = irq_mask_save();
+    GENI_LOCK.lock();
+    let mut w = LockedGeni;
+    let _ = w.write_str("[");
+    let _ = w.write_str(level);
+    let _ = w.write_str("] ");
+    let _ = fmt::write(&mut w, args);
+    let _ = w.write_str("\n");
+    GENI_LOCK.unlock();
+    irq_restore(daif);
+}
+
 /// Zero-size writer that delegates to `puts`.
 pub struct GeniWriter;
 
@@ -364,7 +394,6 @@ impl log::Log for GeniLogger {
     }
 
     fn log(&self, record: &Record) {
-        use core::fmt::Write as _;
         let level_str = match record.level() {
             Level::Error => "ERROR",
             Level::Warn  => "WARN ",
@@ -372,7 +401,7 @@ impl log::Log for GeniLogger {
             Level::Debug => "DEBUG",
             Level::Trace => "TRACE",
         };
-        let _ = writeln!(GeniWriter, "[{}] {}", level_str, record.args());
+        log_line(level_str, *record.args());
     }
 
     fn flush(&self) {}

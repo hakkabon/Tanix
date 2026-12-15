@@ -182,6 +182,11 @@ pub fn putc(byte: u8) {
 
 /// Write a string slice, converting `\n` to `\r\n` for serial terminals.
 /// The whole string is emitted under the UART lock (Phase 11).
+///
+/// The `log` path deliberately bypasses this in favour of [`log_line`],
+/// which holds the lock across a whole formatted record; `kprint!` and
+/// debug paths still use `puts`.
+#[allow(dead_code)]
 pub fn puts(s: &str) {
     if machine::machine().uart_is_geni {
         geni_uart::puts(s);
@@ -199,9 +204,50 @@ pub fn puts(s: &str) {
     irq_restore(daif);
 }
 
+/// fmt sink used while `UART_LOCK` is already held (one log record per
+/// lock acquisition, so concurrent cores cannot split a line).
+struct LockedPl011;
+
+impl fmt::Write for LockedPl011 {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        for &b in s.as_bytes() {
+            if b == b'\n' {
+                pl011_putc(b'\r');
+            }
+            pl011_putc(b);
+        }
+        Ok(())
+    }
+}
+
+/// Emit one complete `log` record atomically.
+///
+/// The `log` facade calls `write_str` once per formatting fragment; doing
+/// each fragment under its own `UART_LOCK` acquisition lets another core
+/// interleave and split SMP boot markers.  Formatting the whole line while
+/// holding the lock keeps each record contiguous.
+pub fn log_line(level: &str, args: fmt::Arguments<'_>) {
+    if machine::machine().uart_is_geni {
+        geni_uart::log_line(level, args);
+        return;
+    }
+    use core::fmt::Write as _;
+    let daif = irq_mask_save();
+    UART_LOCK.lock();
+    let mut w = LockedPl011;
+    let _ = w.write_str("[");
+    let _ = w.write_str(level);
+    let _ = w.write_str("] ");
+    let _ = fmt::write(&mut w, args);
+    let _ = w.write_str("\n");
+    UART_LOCK.unlock();
+    irq_restore(daif);
+}
+
 // ── fmt::Write impl ───────────────────────────────────────────────────────────
 
 /// Zero-size writer that delegates to `puts`.
+#[allow(dead_code)] // used by the exported `kprint!`/`kprintln!` macros
 pub struct UartWriter;
 
 impl fmt::Write for UartWriter {
@@ -237,7 +283,6 @@ impl log::Log for UartLogger {
     }
 
     fn log(&self, record: &Record) {
-        use core::fmt::Write as _;
         let level_str = match record.level() {
             Level::Error => "ERROR",
             Level::Warn  => "WARN ",
@@ -245,7 +290,7 @@ impl log::Log for UartLogger {
             Level::Debug => "DEBUG",
             Level::Trace => "TRACE",
         };
-        let _ = writeln!(UartWriter, "[{}] {}", level_str, record.args());
+        log_line(level_str, *record.args());
     }
 
     fn flush(&self) {}

@@ -335,6 +335,11 @@ pub const MAX_TASKS: usize = 32;
 /// First slot reserved for per-CPU idle tasks (CPU n → `IDLE_SLOT_BASE + n - 1`).
 pub const IDLE_SLOT_BASE: usize = 24;
 
+// Compile-time layout invariants: the idle slots must fit in the task
+// table and at least one normal slot must remain for spawn().
+const _: () = assert!(IDLE_SLOT_BASE > 1);
+const _: () = assert!(IDLE_SLOT_BASE + crate::smp::MAX_CPUS - 1 < MAX_TASKS);
+
 pub struct Scheduler {
     tasks: [Option<Task>; MAX_TASKS],
     next_id: u32,
@@ -558,6 +563,7 @@ impl Scheduler {
     /// secondary's first `context_switch_unlock` fills it with the
     /// secondary boot context (exactly how slot 0 captures kmain).
     pub fn add_idle(&mut self, cpu: usize) -> usize {
+        debug_assert!(cpu >= 1 && cpu < crate::smp::MAX_CPUS);
         let idx = IDLE_SLOT_BASE + cpu - 1;
         debug_assert!(self.tasks[idx].is_none());
         let mut t = Task::idle();
@@ -574,6 +580,7 @@ impl Scheduler {
     /// Pick the best Ready task for CPU `cpu` (Phase 7 priorities).
     /// Returns the index of the chosen task.
     ///
+    /// The policy lives in `tanix-sched-core` (host-tested):
     ///  • Only **Ready** tasks are candidates (Running tasks are owned by
     ///    whichever core set them Running — never visible here).
     ///  • Highest priority wins (lowest numeric value).
@@ -585,33 +592,22 @@ impl Scheduler {
     ///    task is runnable (e.g. every server is blocked in IPC), so
     ///    `enter()` can resume the boot context (CPU 0) or a secondary's
     ///    idle loop can sleep in WFI.
-    pub fn pick_next(&mut self, cpu: usize) -> usize {
-        let n = self.tasks.len();
-        let cur = crate::smp::current_idx();
-        let mut best: Option<(u8, usize)> = None; // (priority, slot)
-        for idx in 1..n {
-            if let Some(ref t) = self.tasks[idx] {
-                if let Some(aff) = t.cpu_affinity {
-                    if aff != cpu {
-                        continue;
-                    }
-                }
-                if t.state == TaskState::Ready {
-                    let forward = (idx + n - cur - 1) % n;
-                    match best {
-                        None => best = Some((t.priority, idx)),
-                        Some((bp, bi)) => {
-                            let bfwd = (bi + n - cur - 1) % n;
-                            if t.priority < bp || (t.priority == bp && forward < bfwd) {
-                                best = Some((t.priority, idx));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        best.map(|(_, idx)| idx)
-            .unwrap_or(crate::smp::idle_slot(cpu))
+    pub fn pick_next(&self, cpu: usize) -> usize {
+        tanix_sched_core::pick_next(
+            self.tasks.len(),
+            cpu,
+            crate::smp::current_idx(),
+            crate::smp::idle_slot(cpu),
+            |idx| {
+                self.tasks[idx]
+                    .as_ref()
+                    .map(|t| tanix_sched_core::Candidate {
+                        ready: t.state == TaskState::Ready,
+                        priority: t.priority,
+                        affinity: t.cpu_affinity,
+                    })
+            },
+        )
     }
 
     /// Round-robin pick for CPU `cpu`: the Ready slot with the smallest
@@ -620,34 +616,23 @@ impl Scheduler {
     /// while a higher-priority task stays busy.  `exclude` (the preempted
     /// task) is skipped.  Returns the CPU's own idle slot only when
     /// nothing else is runnable.
-    pub fn pick_next_rr(&mut self, cpu: usize, exclude: usize) -> usize {
-        let n = self.tasks.len();
-        let cur = crate::smp::current_idx();
-        let mut best: Option<usize> = None;
-        for idx in 1..n {
-            if idx == exclude {
-                continue;
-            }
-            if let Some(ref t) = self.tasks[idx] {
-                if let Some(aff) = t.cpu_affinity {
-                    if aff != cpu {
-                        continue;
-                    }
-                }
-                if t.state == TaskState::Ready {
-                    let forward = (idx + n - cur - 1) % n;
-                    match best {
-                        None => best = Some(idx),
-                        Some(bi) => {
-                            if forward < (bi + n - cur - 1) % n {
-                                best = Some(idx);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        best.unwrap_or(crate::smp::idle_slot(cpu))
+    pub fn pick_next_rr(&self, cpu: usize, exclude: usize) -> usize {
+        tanix_sched_core::pick_next_rr(
+            self.tasks.len(),
+            cpu,
+            crate::smp::current_idx(),
+            exclude,
+            crate::smp::idle_slot(cpu),
+            |idx| {
+                self.tasks[idx]
+                    .as_ref()
+                    .map(|t| tanix_sched_core::Candidate {
+                        ready: t.state == TaskState::Ready,
+                        priority: t.priority,
+                        affinity: t.cpu_affinity,
+                    })
+            },
+        )
     }
 
     /// Return a raw pointer to task `idx`'s context.

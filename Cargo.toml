@@ -30,6 +30,7 @@ members = [
     "servers/can-core",
     "servers/can",
     "servers/can-demo",
+    "kernel/sched-core",
 ]
 
 [workspace.package]

@@ -1,0 +1,7 @@
+[package]
+name = "tanix-sched-core"
+version.workspace = true
+edition.workspace = true
+description = "Host-testable scheduling policy and invariant simulation"
+
+[dependencies]

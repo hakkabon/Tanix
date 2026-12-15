@@ -182,9 +182,10 @@ lint-all:
     cargo clippy --target {{TARGET}} -- -D warnings
 
 # Run host unit tests (pure no_std logic crates: CAN codec/state machine,
-# FAT16 parser).  These do not need QEMU or the kernel.
+# FAT16 parser, scheduler policy/invariants).  These do not need QEMU or
+# the kernel.
 test:
-    cargo test --package tanix-can-core --package tanix-libfs
+    cargo test --package tanix-can-core --package tanix-libfs --package tanix-sched-core
 
 # Type-check without producing artifacts
 check:
@@ -232,6 +233,12 @@ qemu-phase11: kernel-phase11
 # from the host (UDP in/out, TCP echo, TCP out) and asserts the results
 net-test: kernel-phase11
     ./scripts/net-test.sh
+
+# Repeated -smp 4 boots: stress secondary bring-up and the scheduler race
+# window (the 0d42e4f boot race was only reproducible with repetition).
+# ITERATIONS=25 just smp-stress to run longer.
+smp-stress: kernel-phase11
+    ./scripts/smp-stress.sh
 
 # ── sbsa-ref: EL3 monitor + TrustZone ─────────────────────────────────────────
 
