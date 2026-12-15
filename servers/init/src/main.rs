@@ -13,9 +13,8 @@
 #![no_main]
 
 use tanix_libsys::abi::{
-    BootInfo, Message, M_ANY, M_DEV_WRITE, M_DEV_WRITE_REPLY, M_MEM_ALLOC,
-    M_MEM_ALLOC_REPLY, M_MEM_FREE, M_MEM_FREE_REPLY, M_PM_EXEC,
-    M_PM_EXEC_REPLY, M_PM_NOTIFY_EXIT,
+    BootInfo, Message, M_ANY, M_DEV_WRITE, M_DEV_WRITE_REPLY, M_MEM_ALLOC, M_MEM_ALLOC_REPLY,
+    M_MEM_FREE, M_MEM_FREE_REPLY, M_PM_EXEC, M_PM_EXEC_REPLY, M_PM_NOTIFY_EXIT,
 };
 use tanix_libsys::{fmt::StrBuf, sys};
 

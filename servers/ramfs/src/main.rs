@@ -50,14 +50,46 @@ const MOTD: &[u8] = b"Welcome to Tanix 0.1.0 (phase 9).\nA tiny microkernel: ser
 const VERSION: &[u8] = b"tanix 0.1.0 - phase 9 (ramfs, shell, exec)\n";
 
 static FILES: [Entry; 8] = [
-    Entry { path: "bin", kind: DIR, data: &[] },
-    Entry { path: "etc", kind: DIR, data: &[] },
-    Entry { path: "bin/counter", kind: FILE, data: &[], },
-    Entry { path: "bin/clock", kind: FILE, data: &[] },
-    Entry { path: "bin/ui-demo", kind: FILE, data: &[] },
-    Entry { path: "bin/hog", kind: FILE, data: &[] },
-    Entry { path: "etc/motd", kind: FILE, data: MOTD },
-    Entry { path: "etc/version", kind: FILE, data: VERSION },
+    Entry {
+        path: "bin",
+        kind: DIR,
+        data: &[],
+    },
+    Entry {
+        path: "etc",
+        kind: DIR,
+        data: &[],
+    },
+    Entry {
+        path: "bin/counter",
+        kind: FILE,
+        data: &[],
+    },
+    Entry {
+        path: "bin/clock",
+        kind: FILE,
+        data: &[],
+    },
+    Entry {
+        path: "bin/ui-demo",
+        kind: FILE,
+        data: &[],
+    },
+    Entry {
+        path: "bin/hog",
+        kind: FILE,
+        data: &[],
+    },
+    Entry {
+        path: "etc/motd",
+        kind: FILE,
+        data: MOTD,
+    },
+    Entry {
+        path: "etc/version",
+        kind: FILE,
+        data: VERSION,
+    },
 ];
 
 /// Parse a NUL-terminated ≤ 24-byte path out of `data`, strip any leading
@@ -102,7 +134,9 @@ fn listed_by(entry: &Entry, dir: &[u8; 24], dir_len: usize) -> bool {
     if dir_len == 0 {
         return !p.contains(&b'/');
     }
-    p.starts_with(&dir[..dir_len]) && p.get(dir_len) == Some(&b'/') && !p[dir_len + 1..].contains(&b'/')
+    p.starts_with(&dir[..dir_len])
+        && p.get(dir_len) == Some(&b'/')
+        && !p[dir_len + 1..].contains(&b'/')
 }
 
 /// The displayed size of an entry.

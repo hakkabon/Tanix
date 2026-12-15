@@ -13,11 +13,11 @@
 #![no_std]
 #![no_main]
 
+use core::sync::atomic::{AtomicI32, Ordering};
 use tanix_libsys::abi::{
     BootInfo, Message, M_ANY, M_DISPLAY_GET_KEYS, M_DISPLAY_KEYS_REPLY, M_RAMFS_READ,
     M_RAMFS_READDIR, M_RAMFS_READDIR_REPLY, M_RAMFS_READ_REPLY,
 };
-use core::sync::atomic::{AtomicI32, Ordering};
 use tanix_libsys::sync::SyncUnsafeCell;
 use tanix_libsys::sys;
 use tanix_libtanix_ui::Window;
@@ -39,22 +39,54 @@ const DIM: (u8, u8, u8) = (0x4a, 0x5a, 0x4e);
 // 0 = not mapped.
 static KEYMAP: [(u8, u8); 128] = {
     let mut m = [(0u8, 0u8); 128];
-    m[2] = (b'1', b'!'); m[3] = (b'2', b'@'); m[4] = (b'3', b'#');
-    m[5] = (b'4', b'$'); m[6] = (b'5', b'%'); m[7] = (b'6', b'^');
-    m[8] = (b'7', b'&'); m[9] = (b'8', b'*'); m[10] = (b'9', b'(');
-    m[11] = (b'0', b')'); m[12] = (b'-', b'_'); m[13] = (b'=', b'+');
-    m[16] = (b'q', b'Q'); m[17] = (b'w', b'W'); m[18] = (b'e', b'E');
-    m[19] = (b'r', b'R'); m[20] = (b't', b'T'); m[21] = (b'y', b'Y');
-    m[22] = (b'u', b'U'); m[23] = (b'i', b'I'); m[24] = (b'o', b'O');
-    m[25] = (b'p', b'P'); m[26] = (b'[', b'{'); m[27] = (b']', b'}');
-    m[30] = (b'a', b'A'); m[31] = (b's', b'S'); m[32] = (b'd', b'D');
-    m[33] = (b'f', b'F'); m[34] = (b'g', b'G'); m[35] = (b'h', b'H');
-    m[36] = (b'j', b'J'); m[37] = (b'k', b'K'); m[38] = (b'l', b'L');
-    m[39] = (b';', b':'); m[40] = (b'\'', b'"'); m[41] = (b'`', b'~');
-    m[43] = (b'\\', b'|'); m[44] = (b'z', b'Z'); m[45] = (b'x', b'X');
-    m[46] = (b'c', b'C'); m[47] = (b'v', b'V'); m[48] = (b'b', b'B');
-    m[49] = (b'n', b'N'); m[50] = (b'm', b'M'); m[51] = (b',', b'<');
-    m[52] = (b'.', b'>'); m[53] = (b'/', b'?'); m[57] = (b' ', b' ');
+    m[2] = (b'1', b'!');
+    m[3] = (b'2', b'@');
+    m[4] = (b'3', b'#');
+    m[5] = (b'4', b'$');
+    m[6] = (b'5', b'%');
+    m[7] = (b'6', b'^');
+    m[8] = (b'7', b'&');
+    m[9] = (b'8', b'*');
+    m[10] = (b'9', b'(');
+    m[11] = (b'0', b')');
+    m[12] = (b'-', b'_');
+    m[13] = (b'=', b'+');
+    m[16] = (b'q', b'Q');
+    m[17] = (b'w', b'W');
+    m[18] = (b'e', b'E');
+    m[19] = (b'r', b'R');
+    m[20] = (b't', b'T');
+    m[21] = (b'y', b'Y');
+    m[22] = (b'u', b'U');
+    m[23] = (b'i', b'I');
+    m[24] = (b'o', b'O');
+    m[25] = (b'p', b'P');
+    m[26] = (b'[', b'{');
+    m[27] = (b']', b'}');
+    m[30] = (b'a', b'A');
+    m[31] = (b's', b'S');
+    m[32] = (b'd', b'D');
+    m[33] = (b'f', b'F');
+    m[34] = (b'g', b'G');
+    m[35] = (b'h', b'H');
+    m[36] = (b'j', b'J');
+    m[37] = (b'k', b'K');
+    m[38] = (b'l', b'L');
+    m[39] = (b';', b':');
+    m[40] = (b'\'', b'"');
+    m[41] = (b'`', b'~');
+    m[43] = (b'\\', b'|');
+    m[44] = (b'z', b'Z');
+    m[45] = (b'x', b'X');
+    m[46] = (b'c', b'C');
+    m[47] = (b'v', b'V');
+    m[48] = (b'b', b'B');
+    m[49] = (b'n', b'N');
+    m[50] = (b'm', b'M');
+    m[51] = (b',', b'<');
+    m[52] = (b'.', b'>');
+    m[53] = (b'/', b'?');
+    m[57] = (b' ', b' ');
     m
 };
 

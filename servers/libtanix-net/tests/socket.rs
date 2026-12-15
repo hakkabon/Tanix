@@ -8,7 +8,7 @@
 
 use tanix_libnet::ip::*;
 use tanix_libnet::out::OutQueue;
-use tanix_libnet::tcp::{push_tcp_frame, FLAG_ACK, FLAG_FIN, FLAG_PSH, FLAG_RST, FLAG_SYN, TxCtx};
+use tanix_libnet::tcp::{push_tcp_frame, TxCtx, FLAG_ACK, FLAG_FIN, FLAG_PSH, FLAG_RST, FLAG_SYN};
 use tanix_libnet::udp::push_udp_frame;
 use tanix_libnet::{NetStack, TcpNotify, IPPROTO_ICMP, IPPROTO_TCP, IPPROTO_UDP};
 
@@ -55,7 +55,9 @@ fn host_tcp(flags: u8, seq: u32, ack: u32, sport: u16, dport: u16, payload: &[u8
             ip_id: &mut ipid,
             q: &mut q,
         };
-        push_tcp_frame(&mut ctx, GUEST_MAC, GUEST_IP, sport, dport, seq, ack, flags, 1024, payload);
+        push_tcp_frame(
+            &mut ctx, GUEST_MAC, GUEST_IP, sport, dport, seq, ack, flags, 1024, payload,
+        );
     }
     q.frame(0).to_vec()
 }
@@ -226,7 +228,10 @@ fn udp_inbound_delivers_to_bound_port_only() {
     // Unbound port: silently dropped.
     let f = host_udp(30001, 9999, b"nowhere");
     ns.on_frame(&f, 0, &mut q);
-    assert!(ns.udp_rx_info(idx).is_none(), "unbound port must not deliver");
+    assert!(
+        ns.udp_rx_info(idx).is_none(),
+        "unbound port must not deliver"
+    );
 }
 
 // ── TCP: passive open (listener) ─────────────────────────────────────────────
@@ -248,7 +253,11 @@ fn tcp_listener_handshake() {
     let iss = t_seq(f);
 
     let mut q = OutQueue::new();
-    ns.on_frame(&host_tcp(FLAG_ACK, 1001, iss + 1, 44444, 7777, &[]), 0, &mut q);
+    ns.on_frame(
+        &host_tcp(FLAG_ACK, 1001, iss + 1, 44444, 7777, &[]),
+        0,
+        &mut q,
+    );
     assert!(ns.tcp_is_established(li), "ACK completes the handshake");
     assert_eq!(ns.tcp_take_event(li), TcpNotify::Accepted);
     assert_eq!(ns.tcp_peer(li), (HOST_IP, 44444));
@@ -263,7 +272,11 @@ fn tcp_retransmitted_syn_keeps_iss() {
     let iss = t_seq(q.frame(0));
     let mut q = OutQueue::new();
     ns.on_frame(&host_tcp(FLAG_SYN, 2000, 0, 44444, 7777, &[]), 50, &mut q);
-    assert_eq!(t_seq(q.frame(0)), iss, "duplicate SYN must answer with the same ISS");
+    assert_eq!(
+        t_seq(q.frame(0)),
+        iss,
+        "duplicate SYN must answer with the same ISS"
+    );
     assert_eq!(t_ack(q.frame(0)), 2001);
 }
 
@@ -298,7 +311,11 @@ fn tcp_connect_handshake() {
     let iss = t_seq(f);
 
     let mut q = OutQueue::new();
-    ns.on_frame(&host_tcp(FLAG_SYN | FLAG_ACK, 50000, iss + 1, 7778, t_sport(&f), &[]), 20, &mut q);
+    ns.on_frame(
+        &host_tcp(FLAG_SYN | FLAG_ACK, 50000, iss + 1, 7778, t_sport(&f), &[]),
+        20,
+        &mut q,
+    );
     assert_eq!(q.len(), 1, "SYN|ACK must be acknowledged");
     let a = q.frame(0);
     tcp_verify(a);
@@ -318,8 +335,16 @@ fn established_listener(ns: &mut NetStack) -> usize {
     ns.on_frame(&host_tcp(FLAG_SYN, 1000, 0, 44444, 7777, &[]), 0, &mut q);
     let iss = t_seq(q.frame(0));
     let mut q = OutQueue::new();
-    ns.on_frame(&host_tcp(FLAG_ACK, 1001, iss + 1, 44444, 7777, &[]), 0, &mut q);
-    assert_eq!(ns.tcp_take_event(li), TcpNotify::Accepted, "helper drains the accept");
+    ns.on_frame(
+        &host_tcp(FLAG_ACK, 1001, iss + 1, 44444, 7777, &[]),
+        0,
+        &mut q,
+    );
+    assert_eq!(
+        ns.tcp_take_event(li),
+        TcpNotify::Accepted,
+        "helper drains the accept"
+    );
     li
 }
 
@@ -330,7 +355,11 @@ fn tcp_data_roundtrip() {
     let mut q = OutQueue::new();
 
     // Host → guest: data at rcv_nxt.
-    ns.on_frame(&host_tcp(FLAG_ACK | FLAG_PSH, 1001, 0, 44444, 7777, b"ping"), 0, &mut q);
+    ns.on_frame(
+        &host_tcp(FLAG_ACK | FLAG_PSH, 1001, 0, 44444, 7777, b"ping"),
+        0,
+        &mut q,
+    );
     assert_eq!(ns.tcp_rx_pending(li), 4);
     assert_eq!(ns.tcp_take_event(li), TcpNotify::Data);
     assert_eq!(q.len(), 1);
@@ -355,7 +384,11 @@ fn tcp_data_roundtrip() {
     let data_seq = t_seq(d);
 
     let mut q = OutQueue::new();
-    ns.on_frame(&host_tcp(FLAG_ACK, 1005, data_seq + 4, 44444, 7777, &[]), 40, &mut q);
+    ns.on_frame(
+        &host_tcp(FLAG_ACK, 1005, data_seq + 4, 44444, 7777, &[]),
+        40,
+        &mut q,
+    );
     assert!(q.is_empty(), "ACK of the data must not draw a reply");
     let mut q = OutQueue::new();
     ns.poll(900, &mut q);
@@ -367,8 +400,16 @@ fn tcp_out_of_order_payload_gets_dup_ack() {
     let mut ns = guest();
     let li = established_listener(&mut ns);
     let mut q = OutQueue::new();
-    ns.on_frame(&host_tcp(FLAG_ACK | FLAG_PSH, 1001 + 5, 0, 44444, 7777, b"late"), 0, &mut q);
-    assert_eq!(ns.tcp_rx_pending(li), 0, "out-of-order data must be dropped");
+    ns.on_frame(
+        &host_tcp(FLAG_ACK | FLAG_PSH, 1001 + 5, 0, 44444, 7777, b"late"),
+        0,
+        &mut q,
+    );
+    assert_eq!(
+        ns.tcp_rx_pending(li),
+        0,
+        "out-of-order data must be dropped"
+    );
     assert_eq!(q.len(), 1);
     let a = q.frame(0);
     assert_eq!(t_ack(a), 1001, "dup ACK still points at rcv_nxt");
@@ -380,9 +421,17 @@ fn tcp_rx_stream_is_capped_at_buffer() {
     let li = established_listener(&mut ns);
     let big = vec![0xABu8; 600];
     let mut q = OutQueue::new();
-    ns.on_frame(&host_tcp(FLAG_ACK | FLAG_PSH, 1001, 0, 44444, 7777, &big), 0, &mut q);
+    ns.on_frame(
+        &host_tcp(FLAG_ACK | FLAG_PSH, 1001, 0, 44444, 7777, &big),
+        0,
+        &mut q,
+    );
     assert_eq!(ns.tcp_rx_pending(li), 512, "bounded by RX_BUF");
-    assert_eq!(t_ack(q.frame(0)), 1001 + 600, "ack covers the whole payload");
+    assert_eq!(
+        t_ack(q.frame(0)),
+        1001 + 600,
+        "ack covers the whole payload"
+    );
 }
 
 // ── TCP: closing ─────────────────────────────────────────────────────────────
@@ -393,7 +442,11 @@ fn tcp_peer_fin_then_local_close() {
     let li = established_listener(&mut ns);
     let mut q = OutQueue::new();
 
-    ns.on_frame(&host_tcp(FLAG_ACK | FLAG_FIN, 1001, 0, 44444, 7777, &[]), 0, &mut q);
+    ns.on_frame(
+        &host_tcp(FLAG_ACK | FLAG_FIN, 1001, 0, 44444, 7777, &[]),
+        0,
+        &mut q,
+    );
     assert_eq!(q.len(), 1);
     assert_eq!(t_ack(q.frame(0)), 1002, "FIN is acked");
     assert_eq!(ns.tcp_take_event(li), TcpNotify::PeerFin);
@@ -408,7 +461,11 @@ fn tcp_peer_fin_then_local_close() {
     let fin_seq = t_seq(fin);
 
     let mut q = OutQueue::new();
-    ns.on_frame(&host_tcp(FLAG_ACK, 1002, fin_seq + 1, 44444, 7777, &[]), 20, &mut q);
+    ns.on_frame(
+        &host_tcp(FLAG_ACK, 1002, fin_seq + 1, 44444, 7777, &[]),
+        20,
+        &mut q,
+    );
     assert!(ns.tcp_done(li), "both FINs done → socket reusable");
     assert_eq!(ns.tcp_take_event(li), TcpNotify::Closed);
     ns.tcp_free(li);
@@ -423,8 +480,16 @@ fn tcp_local_close_first_then_peer_fin() {
     let iss = t_seq(q.frame(0));
     let sport = t_sport(q.frame(0));
     let mut q = OutQueue::new();
-    ns.on_frame(&host_tcp(FLAG_SYN | FLAG_ACK, 50000, iss + 1, 7778, sport, &[]), 20, &mut q);
-    assert_eq!(ns.tcp_take_event(ci), TcpNotify::Accepted, "connect completes");
+    ns.on_frame(
+        &host_tcp(FLAG_SYN | FLAG_ACK, 50000, iss + 1, 7778, sport, &[]),
+        20,
+        &mut q,
+    );
+    assert_eq!(
+        ns.tcp_take_event(ci),
+        TcpNotify::Accepted,
+        "connect completes"
+    );
 
     ns.tcp_close(ci);
     let mut q = OutQueue::new();
@@ -435,15 +500,30 @@ fn tcp_local_close_first_then_peer_fin() {
 
     // Peer acknowledges our FIN only (half-close persists).
     let mut q = OutQueue::new();
-    ns.on_frame(&host_tcp(FLAG_ACK, 50001, fin_seq + 1, 7778, sport, &[]), 40, &mut q);
-    assert!(!ns.tcp_done(ci), "half-closed socket stays alive for peer FIN");
+    ns.on_frame(
+        &host_tcp(FLAG_ACK, 50001, fin_seq + 1, 7778, sport, &[]),
+        40,
+        &mut q,
+    );
+    assert!(
+        !ns.tcp_done(ci),
+        "half-closed socket stays alive for peer FIN"
+    );
     assert_eq!(ns.tcp_take_event(ci), TcpNotify::None);
 
     // Peer closes now: whole connection finishes.
     let mut q = OutQueue::new();
-    ns.on_frame(&host_tcp(FLAG_ACK | FLAG_FIN, 50001, fin_seq + 1, 7778, sport, &[]), 50, &mut q);
+    ns.on_frame(
+        &host_tcp(FLAG_ACK | FLAG_FIN, 50001, fin_seq + 1, 7778, sport, &[]),
+        50,
+        &mut q,
+    );
     assert!(ns.tcp_done(ci));
-    assert_eq!(ns.tcp_take_event(ci), TcpNotify::PeerFin, "peer's FIN surfaces first");
+    assert_eq!(
+        ns.tcp_take_event(ci),
+        TcpNotify::PeerFin,
+        "peer's FIN surfaces first"
+    );
     assert_eq!(ns.tcp_take_event(ci), TcpNotify::Closed);
 }
 
@@ -463,7 +543,11 @@ fn tcp_retransmits_on_rto_and_aborts_exhausted() {
     let mut q = OutQueue::new();
     ns.poll(100 + RTO, &mut q);
     assert_eq!(q.len(), 1);
-    assert_eq!(t_seq(q.frame(0)), first_seq, "retransmit keeps the original seq");
+    assert_eq!(
+        t_seq(q.frame(0)),
+        first_seq,
+        "retransmit keeps the original seq"
+    );
 
     // Keep failing → retry exhaustion marks the socket dead.
     let mut done = false;
@@ -483,7 +567,11 @@ fn tcp_reset_closes_socket() {
     let mut ns = guest();
     let li = established_listener(&mut ns);
     let mut q = OutQueue::new();
-    ns.on_frame(&host_tcp(FLAG_RST | FLAG_ACK, 1001, 0, 44444, 7777, &[]), 0, &mut q);
+    ns.on_frame(
+        &host_tcp(FLAG_RST | FLAG_ACK, 1001, 0, 44444, 7777, &[]),
+        0,
+        &mut q,
+    );
     assert!(ns.tcp_done(li));
     assert_eq!(ns.tcp_take_event(li), TcpNotify::Closed);
 }
@@ -500,7 +588,10 @@ fn arp_probe_and_gateway_resolution() {
     assert_eq!(eth_type(f), 0x0806);
     assert_eq!(get_u16(f, 20), 1, "who-has");
     assert_eq!(&f[38..42], &HOST_IP, "probe targets the gateway");
-    assert!(f[0..6].iter().all(|&b| b == 0xFF), "probe goes to broadcast");
+    assert!(
+        f[0..6].iter().all(|&b| b == 0xFF),
+        "probe goes to broadcast"
+    );
 
     let mut q = OutQueue::new();
     resolve_gw(&mut ns);
@@ -616,7 +707,9 @@ fn frames_not_for_us_are_ignored() {
         ip_id: &mut 42,
         q: &mut q,
     };
-    push_tcp_frame(&mut ctx, other, GUEST_IP, 1111, 2222, 1, 0, FLAG_SYN, 1024, b"x");
+    push_tcp_frame(
+        &mut ctx, other, GUEST_IP, 1111, 2222, 1, 0, FLAG_SYN, 1024, b"x",
+    );
     let f = q.frame(0).to_vec();
     let mut q = OutQueue::new();
     ns.on_frame(&f, 0, &mut q);
@@ -662,13 +755,25 @@ fn tcp_ack_then_separate_data_segment() {
     let mut q = OutQueue::new();
 
     // Client ACK alone (no payload) completes the handshake.
-    ns.on_frame(&host_tcp(FLAG_ACK, 9001, iss + 1, 44444, 7777, &[]), 20, &mut q);
+    ns.on_frame(
+        &host_tcp(FLAG_ACK, 9001, iss + 1, 44444, 7777, &[]),
+        20,
+        &mut q,
+    );
     assert_eq!(ns.tcp_take_event(li), TcpNotify::Accepted);
     assert_eq!(q.len(), 0, "nothing to reply to a bare ACK");
 
     // Client data in a separate segment.
-    ns.on_frame(&host_tcp(FLAG_ACK | FLAG_PSH, 9001, iss + 1, 44444, 7777, b"ping"), 30, &mut q);
-    assert_eq!(ns.tcp_take_event(li), TcpNotify::Data, "data must be delivered");
+    ns.on_frame(
+        &host_tcp(FLAG_ACK | FLAG_PSH, 9001, iss + 1, 44444, 7777, b"ping"),
+        30,
+        &mut q,
+    );
+    assert_eq!(
+        ns.tcp_take_event(li),
+        TcpNotify::Data,
+        "data must be delivered"
+    );
     let mut buf = [0u8; 16];
     assert_eq!(ns.tcp_read(li, &mut buf), 4);
     assert_eq!(&buf[..4], b"ping");
@@ -684,12 +789,27 @@ fn tcp_data_and_fin_in_one_segment() {
     ns.on_frame(&host_tcp(FLAG_SYN, 9000, 0, 44444, 7777, &[]), 10, &mut q);
     let iss = t_seq(q.frame(0));
     let mut q = OutQueue::new();
-    ns.on_frame(&host_tcp(FLAG_ACK, 9001, iss + 1, 44444, 7777, &[]), 20, &mut q);
+    ns.on_frame(
+        &host_tcp(FLAG_ACK, 9001, iss + 1, 44444, 7777, &[]),
+        20,
+        &mut q,
+    );
     assert_eq!(ns.tcp_take_event(li), TcpNotify::Accepted);
 
     // Data + FIN in one segment: Data must be delivered BEFORE PeerFin.
     let mut q = OutQueue::new();
-    ns.on_frame(&host_tcp(FLAG_ACK | FLAG_PSH | FLAG_FIN, 9001, iss + 1, 44444, 7777, b"tanix-hello-tcp\n"), 30, &mut q);
+    ns.on_frame(
+        &host_tcp(
+            FLAG_ACK | FLAG_PSH | FLAG_FIN,
+            9001,
+            iss + 1,
+            44444,
+            7777,
+            b"tanix-hello-tcp\n",
+        ),
+        30,
+        &mut q,
+    );
     assert_eq!(ns.tcp_take_event(li), TcpNotify::Data, "data first");
     let mut buf = [0u8; 64];
     assert_eq!(ns.tcp_read(li, &mut buf), 16);
@@ -703,7 +823,11 @@ fn tcp_data_and_fin_in_one_segment() {
     assert_eq!(t_payload(q.frame(0)), b"echo");
     // Peer ACKs the echo; only then does the app's FIN leave.
     let mut q = OutQueue::new();
-    ns.on_frame(&host_tcp(FLAG_ACK, 9018, iss + 1 + 4, 44444, 7777, &[]), 45, &mut q);
+    ns.on_frame(
+        &host_tcp(FLAG_ACK, 9018, iss + 1 + 4, 44444, 7777, &[]),
+        45,
+        &mut q,
+    );
     let mut q = OutQueue::new();
     ns.poll(50, &mut q);
     assert_eq!(q.len(), 1, "app FIN follows the acked echo");

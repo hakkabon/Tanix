@@ -30,11 +30,13 @@
 //! methods return `NotSupported` until then.  Enable probing with the
 //! `gunyah` cargo feature; see hypervisor/mod.rs.
 
-use super::{Hypervisor, HvError, VcpuExit, VmConfig, VmHandle, MsgqHandle, DoorbellHandle, ShmemHandle};
+use super::MSGQ_MAX_MSG_SIZE;
+use super::{
+    DoorbellHandle, HvError, Hypervisor, MsgqHandle, ShmemHandle, VcpuExit, VmConfig, VmHandle,
+};
 use crate::mem::PhysAddr;
 use crate::sched::task::{context_switch, Context};
 use crate::sync::SyncUnsafeCell;
-use super::MSGQ_MAX_MSG_SIZE;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 // ── Bare-metal backend ────────────────────────────────────────────────────────
@@ -81,7 +83,10 @@ impl MsgqRecord {
         let idx = (self.head + self.count) % MSGQ_SLOTS;
         let mut data = [0u8; MSGQ_MAX_MSG_SIZE];
         data[..msg.len()].copy_from_slice(msg);
-        self.slots[idx] = Some(MsgqSlot { data, len: msg.len() as u16 });
+        self.slots[idx] = Some(MsgqSlot {
+            data,
+            len: msg.len() as u16,
+        });
         self.count += 1;
         Ok(self.count < self.depth)
     }
@@ -189,7 +194,10 @@ impl Hypervisor for BareMetalBackend {
         // Allocate handle and find a free slot before any borrows overlap.
         let handle = self.alloc_handle();
 
-        let slot = self.vms.iter_mut().find(|s| s.is_none())
+        let slot = self
+            .vms
+            .iter_mut()
+            .find(|s| s.is_none())
             .ok_or(HvError::NoMemory)?;
 
         // NOTE: the guest RAM is not mapped here.  The whole DDR window is
@@ -200,7 +208,10 @@ impl Hypervisor for BareMetalBackend {
 
         log::info!(
             "vm_create: handle={:?} ram={:#x}+{:#x} entry={:#x}",
-            handle, config.ram_base, config.ram_size, config.entry
+            handle,
+            config.ram_base,
+            config.ram_size,
+            config.entry
         );
 
         *slot = Some(VmRecord {
@@ -222,7 +233,8 @@ impl Hypervisor for BareMetalBackend {
     }
 
     fn vm_destroy(&mut self, handle: VmHandle) -> Result<(), HvError> {
-        let slot = self.vms
+        let slot = self
+            .vms
             .iter_mut()
             .find(|s| s.as_ref().map(|v| v.handle == handle).unwrap_or(false))
             .ok_or(HvError::InvalidHandle)?;
@@ -249,7 +261,9 @@ impl Hypervisor for BareMetalBackend {
                 vm_rec.started = true;
                 log::info!(
                     "vcpu_run: {:?} first run entry={:#x} sp={:#x}",
-                    vm, vm_rec.entry, vm_rec.ram_base + vm_rec.ram_size
+                    vm,
+                    vm_rec.entry,
+                    vm_rec.ram_base + vm_rec.ram_size
                 );
             }
             // Phase 21: guests run with IRQ *enabled* so the tick can
@@ -328,7 +342,10 @@ impl Hypervisor for BareMetalBackend {
         }
         let depth = (depth as usize).clamp(1, MSGQ_SLOTS);
 
-        let slot = self.msgqs.iter_mut().find(|s| s.is_none())
+        let slot = self
+            .msgqs
+            .iter_mut()
+            .find(|s| s.is_none())
             .ok_or(HvError::NoMemory)?;
         let handle = MsgqHandle(self.next_handle);
         self.next_handle += 1;
@@ -344,7 +361,10 @@ impl Hypervisor for BareMetalBackend {
 
         log::info!(
             "msgq_create: handle={:?} owner={:?} depth={} ({} B messages)",
-            handle, vm, depth, MSGQ_MAX_MSG_SIZE
+            handle,
+            vm,
+            depth,
+            MSGQ_MAX_MSG_SIZE
         );
         Ok(handle)
     }
@@ -363,16 +383,11 @@ impl Hypervisor for BareMetalBackend {
         Ok((n, ready))
     }
 
-    fn doorbell_create(
-        &mut self,
-        owner_vm: VmHandle,
-        irq: u32,
-    ) -> Result<DoorbellHandle, HvError> {
+    fn doorbell_create(&mut self, owner_vm: VmHandle, irq: u32) -> Result<DoorbellHandle, HvError> {
         if self.find_vm(owner_vm).is_none() {
             return Err(HvError::InvalidHandle);
         }
-        crate::hypervisor::doorbell::register(owner_vm.0, irq)
-            .ok_or(HvError::NoMemory)
+        crate::hypervisor::doorbell::register(owner_vm.0, irq).ok_or(HvError::NoMemory)
     }
 
     fn doorbell_send(&mut self, handle: DoorbellHandle) -> Result<(), HvError> {
@@ -393,21 +408,24 @@ impl Hypervisor for BareMetalBackend {
         crate::hypervisor::doorbell::set_mask(handle, enable_mask, ack_mask)?;
         log::debug!(
             "doorbell_set_mask: {:?} enable={:#x} ack={:#x}",
-            handle, enable_mask, ack_mask
+            handle,
+            enable_mask,
+            ack_mask
         );
         Ok(())
     }
 
-    fn mem_share(
-        &mut self,
-        phys: PhysAddr,
-        size: usize,
-    ) -> Result<ShmemHandle, HvError> {
+    fn mem_share(&mut self, phys: PhysAddr, size: usize) -> Result<ShmemHandle, HvError> {
         // In bare-metal mode "sharing" means the physical range is already
         // in the kernel's address space (identity-mapped by the MMU setup).
         // We just record the handle and return.
         let handle = ShmemHandle(phys as u32 ^ (size as u32));
-        log::info!("mem_share: phys={:#x} size={:#x} → handle={:?}", phys, size, handle);
+        log::info!(
+            "mem_share: phys={:#x} size={:#x} → handle={:?}",
+            phys,
+            size,
+            handle
+        );
         Ok(handle)
     }
 }
@@ -729,10 +747,7 @@ pub unsafe fn park_active_tenant() {
     let backend = &mut *BARE.get();
     if let Some(vm) = backend.find_vm(handle) {
         if vm.in_guest {
-            crate::vm::sched::set_tenant_state(
-                vm.boot[0] as usize,
-                crate::vm::sched::GUEST_PARKED,
-            );
+            crate::vm::sched::set_tenant_state(vm.boot[0] as usize, crate::vm::sched::GUEST_PARKED);
         }
     }
 }
@@ -742,8 +757,7 @@ pub unsafe fn park_active_tenant() {
 /// Lives here — not in `mod.rs` — so `vm_yield_entry` (which must not go
 /// through the trait object) reaches the exact instance `vcpu_run` switched
 /// out of.  The Gunyah backend would never enter a cooperative guest.
-pub static BARE: SyncUnsafeCell<BareMetalBackend> =
-    SyncUnsafeCell::new(BareMetalBackend::new());
+pub static BARE: SyncUnsafeCell<BareMetalBackend> = SyncUnsafeCell::new(BareMetalBackend::new());
 
 // ── Gunyah backend ────────────────────────────────────────────────────────────
 
@@ -775,11 +789,7 @@ mod gh_hvc {
     /// Encode a function number as an SMCCC vendor-hyp hypercall:
     ///   SMC64 | FAST_CALL | OEN=VENDOR_HYP(6) | CALL_TYPE_HYPERCALL(2)<<14
     pub const fn hypercall(fn_num: u64) -> u64 {
-        0x8000_0000
-            | 0x4000_0000
-            | (6u64 << 24)
-            | (2u64 << 14)
-            | (fn_num & 0x3FFF)
+        0x8000_0000 | 0x4000_0000 | (6u64 << 24) | (2u64 << 14) | (fn_num & 0x3FFF)
     }
 }
 
@@ -867,7 +877,14 @@ impl Hypervisor for GunyahBackend {
         }
         let func = gh_hvc::hypercall(gh_hvc::MSGQ_SEND);
         let (r0, r1, _, _) = unsafe {
-            Self::hvc([func, mq.0 as u64, msg.len() as u64, msg.as_ptr() as u64, MSGQ_TX_FLAGS_PUSH, 0])
+            Self::hvc([
+                func,
+                mq.0 as u64,
+                msg.len() as u64,
+                msg.as_ptr() as u64,
+                MSGQ_TX_FLAGS_PUSH,
+                0,
+            ])
         };
         match r0 {
             0 => Ok(r1 != 0), // a1 = "ready" (more room)
@@ -878,7 +895,14 @@ impl Hypervisor for GunyahBackend {
     fn msgq_recv(&mut self, mq: MsgqHandle, buf: &mut [u8]) -> Result<(usize, bool), HvError> {
         let func = gh_hvc::hypercall(gh_hvc::MSGQ_RECV);
         let (r0, r1, r2, _) = unsafe {
-            Self::hvc([func, mq.0 as u64, buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0])
+            Self::hvc([
+                func,
+                mq.0 as u64,
+                buf.as_mut_ptr() as u64,
+                buf.len() as u64,
+                0,
+                0,
+            ])
         };
         match r0 {
             0 => Ok((r1 as usize, r2 != 0)), // a1 = received size, a2 = ready
@@ -897,9 +921,7 @@ impl Hypervisor for GunyahBackend {
 
     fn doorbell_send(&mut self, handle: DoorbellHandle) -> Result<(), HvError> {
         let func = gh_hvc::hypercall(gh_hvc::BELL_SEND);
-        let (r0, _old_flags, _, _) = unsafe {
-            Self::hvc([func, handle.0 as u64, 0, 0, 0, 0])
-        };
+        let (r0, _old_flags, _, _) = unsafe { Self::hvc([func, handle.0 as u64, 0, 0, 0, 0]) };
         if r0 == 0 {
             Ok(())
         } else {
@@ -914,9 +936,8 @@ impl Hypervisor for GunyahBackend {
         ack_mask: u64,
     ) -> Result<(), HvError> {
         let func = gh_hvc::hypercall(gh_hvc::BELL_SET_MASK);
-        let (r0, _, _, _) = unsafe {
-            Self::hvc([func, handle.0 as u64, enable_mask, ack_mask, 0, 0])
-        };
+        let (r0, _, _, _) =
+            unsafe { Self::hvc([func, handle.0 as u64, enable_mask, ack_mask, 0, 0]) };
         if r0 == 0 {
             Ok(())
         } else {
@@ -934,16 +955,8 @@ impl Hypervisor for GunyahBackend {
         let donate = gh_hvc::hypercall(gh_hvc::MEMEXTENT_DONATE);
         // a1 = options (donate-to-child), a2 = from (own address space),
         // a3 = to (extent capability), a4 = offset, a5 = size.
-        let (r0, cap, _, _) = unsafe {
-            Self::hvc([
-                donate,
-                0,
-                ADDRSPACE_SELF_CAP,
-                0,
-                phys as u64,
-                size as u64,
-            ])
-        };
+        let (r0, cap, _, _) =
+            unsafe { Self::hvc([donate, 0, ADDRSPACE_SELF_CAP, 0, phys as u64, size as u64]) };
         if r0 != 0 {
             return Err(HvError::HypercallFailed(r0));
         }
@@ -965,7 +978,12 @@ impl Hypervisor for GunyahBackend {
             return Err(HvError::HypercallFailed(m0));
         }
 
-        log::info!("mem_share: phys={:#x} size={:#x} extent={:?}", phys, size, cap);
+        log::info!(
+            "mem_share: phys={:#x} size={:#x} extent={:?}",
+            phys,
+            size,
+            cap
+        );
         Ok(ShmemHandle(cap as u32))
     }
 }

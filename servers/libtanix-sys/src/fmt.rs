@@ -14,7 +14,10 @@ impl Default for StrBuf {
 
 impl StrBuf {
     pub fn new() -> Self {
-        Self { buf: [0u8; 128], len: 0 }
+        Self {
+            buf: [0u8; 128],
+            len: 0,
+        }
     }
 
     pub fn push_str(&mut self, s: &str) {

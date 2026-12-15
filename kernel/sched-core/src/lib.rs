@@ -34,7 +34,11 @@ pub struct Candidate {
 /// never scanned by the pick functions (they start at slot 1).
 #[inline]
 pub const fn idle_slot(idle_base: usize, cpu: usize) -> usize {
-    if cpu == 0 { 0 } else { idle_base + cpu - 1 }
+    if cpu == 0 {
+        0
+    } else {
+        idle_base + cpu - 1
+    }
 }
 
 /// Forward distance from `cur` to `idx`, in `0..n`.

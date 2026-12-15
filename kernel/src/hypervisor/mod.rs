@@ -150,7 +150,9 @@ pub struct VmConfig {
 /// Backend-agnostic hypervisor interface (Gunyah-style object model).
 pub trait Hypervisor {
     /// Return `true` if this backend is available on the current platform.
-    fn detect() -> bool where Self: Sized;
+    fn detect() -> bool
+    where
+        Self: Sized;
 
     // ── VM objects ──────────────────────────────────────────────────────────
 
@@ -185,11 +187,7 @@ pub trait Hypervisor {
     // ── Doorbells ───────────────────────────────────────────────────────────
 
     /// Register a doorbell object delivering IRQ `irq` to `owner_vm`.
-    fn doorbell_create(
-        &mut self,
-        owner_vm: VmHandle,
-        irq: u32,
-    ) -> Result<DoorbellHandle, HvError>;
+    fn doorbell_create(&mut self, owner_vm: VmHandle, irq: u32) -> Result<DoorbellHandle, HvError>;
 
     /// Ring a doorbell — raises its IRQ on the target vCPU.
     fn doorbell_send(&mut self, handle: DoorbellHandle) -> Result<(), HvError>;
@@ -211,11 +209,11 @@ pub trait Hypervisor {
 
 // ── Global backend selection ──────────────────────────────────────────────────
 
-use backend::BARE;
-#[cfg(feature = "gunyah")]
-use backend::GunyahBackend;
 #[cfg(feature = "gunyah")]
 use crate::sync::SyncUnsafeCell;
+#[cfg(feature = "gunyah")]
+use backend::GunyahBackend;
+use backend::BARE;
 use core::sync::atomic::{AtomicU8, Ordering};
 
 /// One backend instance per implementation, initialised at build time.

@@ -10,9 +10,9 @@
 //!   • `alloc_shmem`  — allocate frames and record the region.
 //!   • `region_for`   — look up the region for a given handle.
 
-use crate::hypervisor::{Hypervisor, HvError, ShmemHandle};
-use crate::mem::{PhysAddr, PAGE_SIZE};
+use crate::hypervisor::{HvError, Hypervisor, ShmemHandle};
 use crate::mem::frame::alloc_frames;
+use crate::mem::{PhysAddr, PAGE_SIZE};
 
 pub struct ShmemRegion {
     pub handle: ShmemHandle,
@@ -30,15 +30,13 @@ pub struct ShmemTable {
 
 impl ShmemTable {
     pub const fn new() -> Self {
-        Self { regions: [None, None, None, None, None, None, None, None] }
+        Self {
+            regions: [None, None, None, None, None, None, None, None],
+        }
     }
 
     /// Allocate `pages` frames, share with the hypervisor backend, and record.
-    pub fn alloc(
-        &mut self,
-        pages: usize,
-        hv: &mut dyn Hypervisor,
-    ) -> Result<ShmemHandle, HvError> {
+    pub fn alloc(&mut self, pages: usize, hv: &mut dyn Hypervisor) -> Result<ShmemHandle, HvError> {
         let phys = unsafe { alloc_frames(pages) }.ok_or(HvError::NoMemory)?;
         let size = pages * PAGE_SIZE;
 
@@ -49,13 +47,18 @@ impl ShmemTable {
 
         let handle = hv.mem_share(phys, size)?;
 
-        let slot = self.regions.iter_mut().find(|s| s.is_none())
+        let slot = self
+            .regions
+            .iter_mut()
+            .find(|s| s.is_none())
             .ok_or(HvError::NoMemory)?;
         *slot = Some(ShmemRegion { handle, phys, size });
 
         log::info!(
             "shmem: allocated {} pages at {:#x}, handle={:?}",
-            pages, phys, handle
+            pages,
+            phys,
+            handle
         );
 
         Ok(handle)
@@ -83,10 +86,7 @@ static SHMEM_TABLE: crate::sync::SyncUnsafeCell<ShmemTable> =
     crate::sync::SyncUnsafeCell::new(ShmemTable::new());
 
 /// Allocate a shared memory region of `pages` frames.
-pub unsafe fn alloc_shmem(
-    pages: usize,
-    hv: &mut dyn Hypervisor,
-) -> Result<ShmemHandle, HvError> {
+pub unsafe fn alloc_shmem(pages: usize, hv: &mut dyn Hypervisor) -> Result<ShmemHandle, HvError> {
     (*SHMEM_TABLE.get()).alloc(pages, hv)
 }
 
@@ -123,12 +123,15 @@ impl RingHeader {
 
     pub fn init(ptr: *mut Self, capacity: u32) {
         unsafe {
-            core::ptr::write_volatile(ptr, RingHeader {
-                magic: Self::MAGIC,
-                capacity,
-                write_idx: 0,
-                read_idx: 0,
-            });
+            core::ptr::write_volatile(
+                ptr,
+                RingHeader {
+                    magic: Self::MAGIC,
+                    capacity,
+                    write_idx: 0,
+                    read_idx: 0,
+                },
+            );
         }
     }
 

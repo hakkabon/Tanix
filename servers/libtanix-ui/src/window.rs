@@ -10,11 +10,11 @@
 //! `Window::canvas` → `flush` (composite + present) → `tick` (routed
 //! pointer event, or None) → `close` (unshare + free + unregister).
 
+use crate::font;
 use tanix_libsys::abi::{
     M_ANY, M_WM_CLOSE, M_WM_CREATE, M_WM_CREATE_REPLY, M_WM_FLUSH, M_WM_TICK, M_WM_TICK_REPLY,
 };
 use tanix_libsys::{sys, Message};
-use crate::font;
 
 /// A routed pointer event, in window-local pixels.
 #[derive(Clone, Copy, Debug)]

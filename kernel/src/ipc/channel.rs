@@ -111,8 +111,8 @@ impl ChannelTable {
         // use a manual unrolled approach with a const.
         Self {
             channels: [
-                None, None, None, None, None, None, None, None,
-                None, None, None, None, None, None, None, None,
+                None, None, None, None, None, None, None, None, None, None, None, None, None, None,
+                None, None,
             ],
             next_id: 1,
         }

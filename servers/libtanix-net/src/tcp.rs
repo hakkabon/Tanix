@@ -106,7 +106,7 @@ pub struct TcpSocket {
     pub local_port: u16,
     pub peer_ip: [u8; 4],
     pub peer_port: u16,
-pub peer_mac: [u8; 6],
+    pub peer_mac: [u8; 6],
     iss: u32,
     /// Sequence of `out[0]`; while the queue is empty, `snd_nxt`.
     data_base: u32,
@@ -204,7 +204,12 @@ impl TcpSocket {
     }
 
     pub fn take_notify(&mut self) -> TcpNotify {
-        for (bit, ev) in [(N_ACCEPTED, TcpNotify::Accepted), (N_DATA, TcpNotify::Data), (N_PEERFIN, TcpNotify::PeerFin), (N_CLOSED, TcpNotify::Closed)] {
+        for (bit, ev) in [
+            (N_ACCEPTED, TcpNotify::Accepted),
+            (N_DATA, TcpNotify::Data),
+            (N_PEERFIN, TcpNotify::PeerFin),
+            (N_CLOSED, TcpNotify::Closed),
+        ] {
             if self.notify & bit != 0 {
                 self.notify &= !bit;
                 return ev;
@@ -263,7 +268,18 @@ impl TcpSocket {
         wnd: u16,
         payload: &[u8],
     ) -> bool {
-        push_tcp_frame(ctx, dst_mac, dst_ip, self.local_port, self.peer_port, seq, ack, flags, wnd, payload)
+        push_tcp_frame(
+            ctx,
+            dst_mac,
+            dst_ip,
+            self.local_port,
+            self.peer_port,
+            seq,
+            ack,
+            flags,
+            wnd,
+            payload,
+        )
     }
 
     pub fn send_syn(&self, ctx: &mut TxCtx, dst_mac: [u8; 6], dst_ip: [u8; 4]) -> bool {
@@ -271,23 +287,66 @@ impl TcpSocket {
     }
 
     pub fn send_syn_ack(&self, ctx: &mut TxCtx, dst_mac: [u8; 6], dst_ip: [u8; 4]) -> bool {
-        self.push_tcp(ctx, dst_mac, dst_ip, self.iss, self.rcv_nxt, FLAG_SYN | FLAG_ACK, WINDOW, &[])
+        self.push_tcp(
+            ctx,
+            dst_mac,
+            dst_ip,
+            self.iss,
+            self.rcv_nxt,
+            FLAG_SYN | FLAG_ACK,
+            WINDOW,
+            &[],
+        )
     }
 
     fn send_ack(&self, ctx: &mut TxCtx, dst_mac: [u8; 6], dst_ip: [u8; 4]) -> bool {
-        self.push_tcp(ctx, dst_mac, dst_ip, self.snd_nxt, self.rcv_nxt, FLAG_ACK, WINDOW, &[])
+        self.push_tcp(
+            ctx,
+            dst_mac,
+            dst_ip,
+            self.snd_nxt,
+            self.rcv_nxt,
+            FLAG_ACK,
+            WINDOW,
+            &[],
+        )
     }
 
     fn send_rst(&self, ctx: &mut TxCtx, dst_mac: [u8; 6], dst_ip: [u8; 4], ack: u32) -> bool {
         self.push_tcp(ctx, dst_mac, dst_ip, 0, ack, FLAG_RST | FLAG_ACK, 0, &[])
     }
 
-    fn send_data_seg(&self, ctx: &mut TxCtx, dst_mac: [u8; 6], dst_ip: [u8; 4], seq: u32, data: &[u8]) -> bool {
-        self.push_tcp(ctx, dst_mac, dst_ip, seq, self.rcv_nxt, FLAG_ACK | FLAG_PSH, WINDOW, data)
+    fn send_data_seg(
+        &self,
+        ctx: &mut TxCtx,
+        dst_mac: [u8; 6],
+        dst_ip: [u8; 4],
+        seq: u32,
+        data: &[u8],
+    ) -> bool {
+        self.push_tcp(
+            ctx,
+            dst_mac,
+            dst_ip,
+            seq,
+            self.rcv_nxt,
+            FLAG_ACK | FLAG_PSH,
+            WINDOW,
+            data,
+        )
     }
 
     fn send_fin(&self, ctx: &mut TxCtx, dst_mac: [u8; 6], dst_ip: [u8; 4], seq: u32) -> bool {
-        self.push_tcp(ctx, dst_mac, dst_ip, seq, self.rcv_nxt, FLAG_FIN | FLAG_ACK, WINDOW, &[])
+        self.push_tcp(
+            ctx,
+            dst_mac,
+            dst_ip,
+            seq,
+            self.rcv_nxt,
+            FLAG_FIN | FLAG_ACK,
+            WINDOW,
+            &[],
+        )
     }
 
     // ── Inbound processing ────────────────────────────────────────────────
@@ -536,7 +595,8 @@ impl TcpSocket {
             if self.peer_wnd == 0 {
                 return;
             }
-            let chunk = core::cmp::min(self.out_len - self.sent, TCP_MSS).min(self.peer_wnd as usize);
+            let chunk =
+                core::cmp::min(self.out_len - self.sent, TCP_MSS).min(self.peer_wnd as usize);
             if chunk == 0 {
                 return;
             }
@@ -633,7 +693,10 @@ pub fn push_tcp_frame(
         b[d..d + payload.len()].copy_from_slice(payload);
     }
     let tcp_len = 20 + payload.len();
-    let sum = checksum_seed(&b[t..t + tcp_len], pseudo_seed(&ctx.my_ip, &dst_ip, IPPROTO_TCP, tcp_len as u16));
+    let sum = checksum_seed(
+        &b[t..t + tcp_len],
+        pseudo_seed(&ctx.my_ip, &dst_ip, IPPROTO_TCP, tcp_len as u16),
+    );
     put_u16(b, t + 16, sum);
     true
 }

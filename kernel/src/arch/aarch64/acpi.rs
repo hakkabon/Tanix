@@ -109,15 +109,18 @@ fn rsdp_xsdt(rsdp: usize) -> Option<usize> {
 
 /// Walk the XSDT's table-pointer array, parsing the ones we care about.
 fn parse_xsdt(xsdt: usize, out: &mut AcpiInfo) {
-    let Some((_, len)) = valid_table(xsdt, b"XSDT") else { return };
+    let Some((_, len)) = valid_table(xsdt, b"XSDT") else {
+        return;
+    };
     // Entries are u64 physical addresses, 8 bytes each.
     for i in 0..((len - 36) / 8) {
-        let entry =
-            unsafe { read_volatile((xsdt + 36 + i * 8) as *const u64) } as usize;
+        let entry = unsafe { read_volatile((xsdt + 36 + i * 8) as *const u64) } as usize;
         if entry == 0 {
             continue;
         }
-        let Some((_, tlen)) = valid_table(entry, b"    ") else { continue };
+        let Some((_, tlen)) = valid_table(entry, b"    ") else {
+            continue;
+        };
         let sig = unsafe { &*(entry as *const [u8; 4]) };
         match sig {
             b"MADT" => parse_madt(entry, tlen, out),
@@ -144,22 +147,19 @@ fn parse_madt(addr: usize, len: usize, out: &mut AcpiInfo) {
             // GIC Distributor: type, len, reserved(2), GIC ID(4),
             // physical base(8), system vector(4), GIC version(1)...
             0x03 if slen >= 24 => {
-                let base =
-                    unsafe { read_volatile((addr + off + 8) as *const u64) } as usize;
+                let base = unsafe { read_volatile((addr + off + 8) as *const u64) } as usize;
                 out.gic_dist_base = base;
             }
             // GIC Redistributor: type, len, reserved(2), base(8), range(4).
             0x04 if slen >= 16 => {
-                let base =
-                    unsafe { read_volatile((addr + off + 4) as *const u64) } as usize;
+                let base = unsafe { read_volatile((addr + off + 4) as *const u64) } as usize;
                 if out.gic_redist_base == 0 {
                     out.gic_redist_base = base;
                 }
             }
             // GIC ITS: type, len, reserved(2), instance(2), base(8).
             0x0B if slen >= 16 => {
-                let base =
-                    unsafe { read_volatile((addr + off + 8) as *const u64) } as usize;
+                let base = unsafe { read_volatile((addr + off + 8) as *const u64) } as usize;
                 if out.its_base == 0 {
                     out.its_base = base;
                 }

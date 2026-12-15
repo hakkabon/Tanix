@@ -13,12 +13,10 @@
 #![no_std]
 #![no_main]
 
-use tanix_libsys::abi::{
-    BootInfo, Message, M_ANY, M_DEV_WRITE, M_DEV_WRITE_REPLY, MAX_INLINE_STR,
-};
+use core::sync::atomic::{AtomicUsize, Ordering};
+use tanix_libsys::abi::{BootInfo, Message, MAX_INLINE_STR, M_ANY, M_DEV_WRITE, M_DEV_WRITE_REPLY};
 use tanix_libsys::fmt::StrBuf;
 use tanix_libsys::sys;
-use core::sync::atomic::{AtomicUsize, Ordering};
 
 /// PL011 base — resolved once via the MMIO capability (0 until map_cap).
 static UART0: AtomicUsize = AtomicUsize::new(0);

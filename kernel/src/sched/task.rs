@@ -563,7 +563,7 @@ impl Scheduler {
     /// secondary's first `context_switch_unlock` fills it with the
     /// secondary boot context (exactly how slot 0 captures kmain).
     pub fn add_idle(&mut self, cpu: usize) -> usize {
-        debug_assert!(cpu >= 1 && cpu < crate::smp::MAX_CPUS);
+        debug_assert!((1..crate::smp::MAX_CPUS).contains(&cpu));
         let idx = IDLE_SLOT_BASE + cpu - 1;
         debug_assert!(self.tasks[idx].is_none());
         let mut t = Task::idle();
@@ -687,9 +687,7 @@ pub fn spawn_task(name: &str, entry: usize, stack_top: usize) -> Option<TaskId> 
 pub fn spawn_server(name: &str, entry: usize, stack_top: usize, boot: BootInfo) -> Option<TaskId> {
     let lock = sched_lock();
     lock.lock();
-    let r = unsafe {
-        (*SCHEDULER.get()).spawn_with_boot(name, entry, stack_top, boot)
-    };
+    let r = unsafe { (*SCHEDULER.get()).spawn_with_boot(name, entry, stack_top, boot) };
     lock.unlock();
     r
 }

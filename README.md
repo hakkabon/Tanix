@@ -274,8 +274,11 @@ just net-test            # boots the SMP/socket kernel, drives UDP/TCP wire path
 just qemu
 
 # Quality
+just fmt-check  # rustfmt, whole workspace
 just lint-all   # clippy, whole workspace, warnings as errors
+just test       # host unit tests (CAN, FAT16, scheduler)
 just check      # cargo check, kernel only
+just ci         # all of the above, in CI order, with --locked
 just debug      # QEMU + GDB attach
 ```
 
@@ -301,14 +304,21 @@ like `zephyr-stub`).
 
 `.github/workflows/ci.yml` runs on every push/PR:
 
-- **`lint`** — `just check` + `just lint-all` (clippy, whole workspace,
-  warnings as errors) on the pinned `nightly-2026-07-01` toolchain.
+- **`lint`** — `just fmt-check` (rustfmt across the workspace),
+  `just check`, `just lint-all` (clippy, whole workspace, warnings as
+  errors), and `just test` (host unit tests) on the pinned
+  `nightly-2026-07-01` toolchain. Every cargo invocation in this job
+  passes `--locked`, so a stale `Cargo.lock` fails CI instead of being
+  silently updated; the QEMU jobs depend on this gate.
 - **`virt-phase11-boot`** — builds `kernel-phase11` and boots it under
   QEMU, asserting on serial-console markers that the Minix-style server
   set *and* the socket stack actually came up (not just that the image
   built).
 - **`virt-smp-boot`** — boots the same image with `-smp 4` and asserts
   all three secondary CPUs report in via PSCI `CPU_ON`.
+- **`virt-smp-stress`** — repeats the full `-smp 4` boot 20 times,
+  requiring every secondary to reach EL1 and park in its idle slot with
+  no panic/unhandled exception (the 0d42e4f boot race was intermittent).
 - **`virt-net-e2e`** — runs the existing `scripts/net-test.sh` end to
   end (UDP in/out, TCP echo, TCP out) against the real wire paths.
 - **`sbsa-boot`** — builds `kernel-sbsa` and asserts both the EL3

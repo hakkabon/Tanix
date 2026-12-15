@@ -37,13 +37,13 @@ pub const DESC_SIZE: usize = 16;
 // ── Offsets within the shared-memory region ───────────────────────────────────
 
 /// Offset of the VirtqueueConfig header.
-pub const OFF_CONFIG:  usize = 0x0000;
+pub const OFF_CONFIG: usize = 0x0000;
 /// Offset of the descriptor table.
-pub const OFF_DESC:    usize = 0x0040;
+pub const OFF_DESC: usize = 0x0040;
 /// Offset of the available ring (driver → device).
-pub const OFF_AVAIL:   usize = OFF_DESC + QUEUE_SIZE * DESC_SIZE; // 0x0140
+pub const OFF_AVAIL: usize = OFF_DESC + QUEUE_SIZE * DESC_SIZE; // 0x0140
 /// Offset of the used ring (device → driver), page-aligned.
-pub const OFF_USED:    usize = 0x1000;
+pub const OFF_USED: usize = 0x1000;
 /// Offset of the data-buffer region.
 pub const OFF_BUFFERS: usize = 0x2000;
 
@@ -84,17 +84,17 @@ pub struct VirtqueueConfig {
 #[repr(C)]
 pub struct Descriptor {
     /// Guest physical address of the buffer.
-    pub addr:  u64,
+    pub addr: u64,
     /// Length of the buffer in bytes.
-    pub len:   u32,
+    pub len: u32,
     /// Descriptor flags (VIRTQ_DESC_F_*).
     pub flags: u16,
     /// Next descriptor index (if NEXT flag set).
-    pub next:  u16,
+    pub next: u16,
 }
 
-pub const VIRTQ_DESC_F_NEXT:     u16 = 1;
-pub const VIRTQ_DESC_F_WRITE:    u16 = 2; // device-writable (used for replies)
+pub const VIRTQ_DESC_F_NEXT: u16 = 1;
+pub const VIRTQ_DESC_F_WRITE: u16 = 2; // device-writable (used for replies)
 
 // ── Available ring (driver → device) ─────────────────────────────────────────
 
@@ -102,8 +102,8 @@ pub const VIRTQ_DESC_F_WRITE:    u16 = 2; // device-writable (used for replies)
 #[repr(C)]
 pub struct AvailRing {
     pub flags: u16,
-    pub idx:   u16,
-    pub ring:  [u16; QUEUE_SIZE],
+    pub idx: u16,
+    pub ring: [u16; QUEUE_SIZE],
     pub used_event: u16,
 }
 
@@ -113,7 +113,7 @@ pub struct AvailRing {
 #[repr(C)]
 pub struct UsedElem {
     /// Index of the head of the consumed descriptor chain.
-    pub id:  u32,
+    pub id: u32,
     /// Total bytes written into the buffer.
     pub len: u32,
 }
@@ -122,8 +122,8 @@ pub struct UsedElem {
 #[repr(C)]
 pub struct UsedRing {
     pub flags: u16,
-    pub idx:   u16,
-    pub ring:  [UsedElem; QUEUE_SIZE],
+    pub idx: u16,
+    pub ring: [UsedElem; QUEUE_SIZE],
     pub avail_event: u16,
 }
 
@@ -135,10 +135,10 @@ pub struct UsedRing {
 /// `read_volatile` / `write_volatile` to prevent the compiler from caching
 /// or reordering operations that the other VM can observe.
 pub struct Virtqueue {
-    pub desc:  *mut Descriptor,
+    pub desc: *mut Descriptor,
     pub avail: *mut AvailRing,
-    pub used:  *mut UsedRing,
-    pub bufs:  *mut u8,
+    pub used: *mut UsedRing,
+    pub bufs: *mut u8,
     /// Shadow copy of the last `used.idx` we processed (local, not shared).
     pub last_used_idx: u16,
     /// Shadow copy of the last `avail.idx` we placed (local, not shared).
@@ -156,10 +156,10 @@ impl Virtqueue {
     pub unsafe fn from_phys(base_phys: PhysAddr) -> Self {
         let base = base_phys as *mut u8;
         Self {
-            desc:  base.add(OFF_DESC)  as *mut Descriptor,
+            desc: base.add(OFF_DESC) as *mut Descriptor,
             avail: base.add(OFF_AVAIL) as *mut AvailRing,
-            used:  base.add(OFF_USED)  as *mut UsedRing,
-            bufs:  base.add(OFF_BUFFERS),
+            used: base.add(OFF_USED) as *mut UsedRing,
+            bufs: base.add(OFF_BUFFERS),
             last_used_idx: 0,
             avail_idx: 0,
         }
@@ -178,10 +178,10 @@ impl Virtqueue {
         // Fill descriptor.
         let desc = &mut *self.desc.add(desc_idx as usize);
         let buf_phys = self.bufs.add(desc_idx as usize * BUF_SIZE) as u64;
-        desc.addr  = buf_phys;
-        desc.len   = len;
+        desc.addr = buf_phys;
+        desc.len = len;
         desc.flags = 0; // read-only from guest's perspective
-        desc.next  = 0;
+        desc.next = 0;
 
         // Write avail ring entry.
         let ai = self.avail_idx as usize % QUEUE_SIZE;
@@ -233,10 +233,13 @@ impl Virtqueue {
     pub unsafe fn guest_put_used(&mut self, desc_idx: u16, written: u32) {
         let ui = self.last_used_idx as usize % QUEUE_SIZE;
         let used = &mut *self.used;
-        core::ptr::write_volatile(&mut used.ring[ui], UsedElem {
-            id:  desc_idx as u32,
-            len: written,
-        });
+        core::ptr::write_volatile(
+            &mut used.ring[ui],
+            UsedElem {
+                id: desc_idx as u32,
+                len: written,
+            },
+        );
         fence(Ordering::Release);
         self.last_used_idx = self.last_used_idx.wrapping_add(1);
         core::ptr::write_volatile(&mut used.idx, self.last_used_idx);

@@ -157,7 +157,11 @@ static CMD_DISP_INFO: SyncUnsafeCell<Command> = SyncUnsafeCell::new(Command::emp
 static CMD_CREATE: SyncUnsafeCell<Command> = SyncUnsafeCell::new(Command::empty());
 static CMD_ATTACH: SyncUnsafeCell<Command> = SyncUnsafeCell::new(Command::empty());
 static ENTRIES: SyncUnsafeCell<[BackingEntry; MAX_ENTRIES]> = SyncUnsafeCell::new(
-    [BackingEntry { addr: 0, length: 0, padding: 0 }; MAX_ENTRIES],
+    [BackingEntry {
+        addr: 0,
+        length: 0,
+        padding: 0,
+    }; MAX_ENTRIES],
 );
 static CMD_SET_SCANOUT: SyncUnsafeCell<Command> = SyncUnsafeCell::new(Command::empty());
 static CMD_TRANSFER: SyncUnsafeCell<Command> = SyncUnsafeCell::new(Command::empty());
@@ -177,12 +181,7 @@ pub struct Gpu {
 }
 
 /// Round-trip one command: chain `reqs` (READ) then `resp` (WRITE).
-fn roundtrip(
-    dev: &Device,
-    queue: &mut VirtQueue,
-    reqs: &[&[u8]],
-    resp: &mut [u8],
-) -> Option<u32> {
+fn roundtrip(dev: &Device, queue: &mut VirtQueue, reqs: &[&[u8]], resp: &mut [u8]) -> Option<u32> {
     let n = dev.submit(queue, reqs, resp);
     if n < size_of::<Header>() as u32 {
         return None;
@@ -301,7 +300,11 @@ impl Gpu {
             for (i, e) in entries.iter_mut().enumerate() {
                 *e = BackingEntry {
                     addr: base + (i as u64 * 4096),
-                    length: if i == pages - 1 { (fb_bytes - i * 4096) as u32 } else { 4096 },
+                    length: if i == pages - 1 {
+                        (fb_bytes - i * 4096) as u32
+                    } else {
+                        4096
+                    },
                     padding: 0,
                 };
             }
@@ -325,7 +328,12 @@ impl Gpu {
             let set = unsafe { &mut *(bytes(&*cmd).as_ptr() as *mut SetScanout) };
             set.resource_id = 1;
             set.scanout_id = 0;
-            set.rect = Rect { x: 0, y: 0, width, height };
+            set.rect = Rect {
+                x: 0,
+                y: 0,
+                width,
+                height,
+            };
             let resp = unsafe { &mut (&mut *RESP.get())[..64] };
             let rc = roundtrip(&self.dev, &mut self.queue, &[bytes(&*cmd)], resp);
             if rc != Some(RESP_OK_NODATA) {
@@ -399,7 +407,8 @@ impl Gpu {
         let height = self.height;
         let stride = self.stride;
         let fb = self.fb_mut();
-        let (r, g, b) = rgb;        for row in y..(y + h).min(height) {
+        let (r, g, b) = rgb;
+        for row in y..(y + h).min(height) {
             for col in x..(x + w).min(width) {
                 let off = (row as usize * stride) + (col as usize * 4);
                 fb[off] = b;
@@ -415,7 +424,17 @@ impl Gpu {
     /// compositor via `share_frames`), `src_stride` is its row stride in
     /// bytes.
     #[allow(clippy::too_many_arguments)]
-    pub fn blit(&mut self, src: *const u8, src_stride: usize, sx: u32, sy: u32, w: u32, h: u32, dx: u32, dy: u32) {
+    pub fn blit(
+        &mut self,
+        src: *const u8,
+        src_stride: usize,
+        sx: u32,
+        sy: u32,
+        w: u32,
+        h: u32,
+        dx: u32,
+        dy: u32,
+    ) {
         let width = self.width;
         let height = self.height;
         let dst_stride = self.stride;
@@ -425,7 +444,8 @@ impl Gpu {
         for row in 0..rows {
             let src_off = (sy as usize + row as usize) * src_stride + sx as usize * 4;
             let dst_off = (dy as usize + row as usize) * dst_stride + dx as usize * 4;
-            let src_row = unsafe { core::slice::from_raw_parts(src.add(src_off), cols as usize * 4) };
+            let src_row =
+                unsafe { core::slice::from_raw_parts(src.add(src_off), cols as usize * 4) };
             fb[dst_off..dst_off + cols as usize * 4].copy_from_slice(src_row);
         }
     }
@@ -440,7 +460,5 @@ impl Gpu {
 }
 
 fn bytes<T: ?Sized>(v: &T) -> &[u8] {
-    unsafe {
-        core::slice::from_raw_parts(v as *const T as *const u8, core::mem::size_of_val(v))
-    }
+    unsafe { core::slice::from_raw_parts(v as *const T as *const u8, core::mem::size_of_val(v)) }
 }

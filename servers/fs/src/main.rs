@@ -160,7 +160,11 @@ fn serve_info(dst: u32) {
     reply(
         dst,
         M_FS_INFO_REPLY,
-        &[st.fs.cluster_bytes, st.fs.total_clusters as u32, st.fs.free_clusters() as u32],
+        &[
+            st.fs.cluster_bytes,
+            st.fs.total_clusters as u32,
+            st.fs.free_clusters() as u32,
+        ],
     );
 }
 
@@ -174,12 +178,10 @@ fn serve_open(dst: u32, msg: &Message) {
     let st = sched_state().unwrap();
     let (fs, blk) = (&mut st.fs, &mut st.blk);
     match fs.find_root(&mut *blk, &name) {
-        Some((idx, e)) => {
-            match alloc_fd(name, idx, &e, writable) {
-                Some(f) => reply(dst, M_FS_OPEN_REPLY, &[f, e.size, 1]),
-                None => reply(dst, M_FS_OPEN_REPLY, &[M_FS_FD_INVALID, 0, 0]),
-            }
-        }
+        Some((idx, e)) => match alloc_fd(name, idx, &e, writable) {
+            Some(f) => reply(dst, M_FS_OPEN_REPLY, &[f, e.size, 1]),
+            None => reply(dst, M_FS_OPEN_REPLY, &[M_FS_FD_INVALID, 0, 0]),
+        },
         None => {
             // Write-open creates the file if missing.
             if !writable {
@@ -208,9 +210,13 @@ fn serve_read(dst: u32, msg: &Message) {
     match fd(msg.data[0]) {
         Some(f) => {
             let buf = unsafe { &mut *DEMO_BUF.get() };
-            let n = st
-                .fs
-                .read_file(&mut st.blk, f.start_cluster, f.size, msg.data[1], &mut buf[..28]);
+            let n = st.fs.read_file(
+                &mut st.blk,
+                f.start_cluster,
+                f.size,
+                msg.data[1],
+                &mut buf[..28],
+            );
             data[0] = n as u32;
             for (i, b) in buf[..n].iter().enumerate() {
                 data[1 + i / 4] |= (*b as u32) << (8 * (i % 4));
@@ -296,10 +302,14 @@ fn next_root_entry(offset: usize) -> Option<(u32, u32, u32, u32, u32)> {
     let mut seen = 0usize;
     for idx in 0..st.fs.root_entries as usize {
         let mut sec = [0u8; 512];
-        if !st.blk.read_sector(st.fs.root_base + (idx / 16) as u64, &mut sec) {
+        if !st
+            .blk
+            .read_sector(st.fs.root_base + (idx / 16) as u64, &mut sec)
+        {
             return None;
         }
-        let e: DirEntry = unsafe { core::ptr::read_unaligned(sec.as_ptr().add((idx % 16) * 32).cast()) };
+        let e: DirEntry =
+            unsafe { core::ptr::read_unaligned(sec.as_ptr().add((idx % 16) * 32).cast()) };
         if e.is_empty() {
             return None; // end of directory
         }
@@ -349,7 +359,9 @@ fn demo_read_file(name: &ShortName, out: &mut [u8]) -> usize {
     if let Some((_, e)) = st.fs.find_root(&mut st.blk, name) {
         let mut off = 0u32;
         loop {
-            let n = st.fs.read_file(&mut st.blk, e.start_cluster, e.size, off, out);
+            let n = st
+                .fs
+                .read_file(&mut st.blk, e.start_cluster, e.size, off, out);
             if n == 0 || total + n > out.len() {
                 break;
             }
@@ -447,7 +459,9 @@ fn demo() {
         let mut chunks = 0u32;
         while off < e.size {
             let want = (e.size - off).min(256) as usize;
-            let n = st.fs.read_file(&mut st.blk, e.start_cluster, e.size, off, &mut buf[..want]);
+            let n = st
+                .fs
+                .read_file(&mut st.blk, e.start_cluster, e.size, off, &mut buf[..want]);
             for (j, b) in buf[..n].iter().enumerate() {
                 if *b != ((off as usize + j) % 251) as u8 {
                     ok = false;
@@ -507,7 +521,13 @@ fn demo() {
         // Re-read the last line to prove persistence.
         let st = sched_state().unwrap();
         let e = st.fs.find_root(&mut st.blk, &name).unwrap().1;
-        let n = st.fs.read_file(&mut st.blk, e.start_cluster, e.size, e.size - text.len() as u32, buf);
+        let n = st.fs.read_file(
+            &mut st.blk,
+            e.start_cluster,
+            e.size,
+            e.size - text.len() as u32,
+            buf,
+        );
         let s = core::str::from_utf8(&buf[..n]).unwrap_or("?");
         let mut b = StrBuf::new();
         b.push_str("fs: demo VISIT.LOG re-read tail: ");

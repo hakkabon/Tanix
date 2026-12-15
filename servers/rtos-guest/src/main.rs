@@ -126,19 +126,19 @@ fn pl011_putc_raw(b: u8) {
 /// M-FSM IRQ status — bit 0 = M_CMD_DONE (previous TX finished).
 const GENI_M_IRQ_STATUS: usize = 0x610;
 /// M-FSM IRQ clear.
-const GENI_M_IRQ_CLEAR: usize  = 0x618;
+const GENI_M_IRQ_CLEAR: usize = 0x618;
 /// TX transfer length register (bytes to send in this command).
 const GENI_TX_TRANS_LEN: usize = 0x270;
 /// TX FIFO push register (write one u32 → push up to 4 bytes).
-const GENI_TX_FIFO: usize      = 0x700;
+const GENI_TX_FIFO: usize = 0x700;
 /// TX FIFO status — bits [27:16] = current FIFO level (words used).
 const GENI_TX_FIFO_STATUS: usize = 0x800;
 /// M_CMD0: kick off a transfer. opcode=1 (UART TX), LAST_FRAG = bit 20.
-const GENI_M_CMD0: usize       = 0x600;
+const GENI_M_CMD0: usize = 0x600;
 
-const GENI_M_CMD_DONE: u32   = 1 << 0;
-const GENI_TX_OPCODE: u32    = 1u32 << 27;
-const GENI_LAST_FRAG: u32    = 1u32 << 20;
+const GENI_M_CMD_DONE: u32 = 1 << 0;
+const GENI_TX_OPCODE: u32 = 1u32 << 27;
+const GENI_LAST_FRAG: u32 = 1u32 << 20;
 /// FIFO depth assumed (QCS6490 GENI SE); used for backpressure check.
 const GENI_TX_FIFO_DEPTH: u32 = 16;
 
@@ -177,7 +177,9 @@ fn geni_putc_raw(b: u8) {
     let mut spins: u32 = 0;
     while (geni_rd(GENI_TX_FIFO_STATUS) >> 16) & 0xFFF >= GENI_TX_FIFO_DEPTH - 1 {
         spins += 1;
-        if spins > 500_000 { break; }
+        if spins > 500_000 {
+            break;
+        }
         core::hint::spin_loop();
     }
     // Push the byte (word-wide write, only LSB used for 1-byte transfer).
@@ -206,9 +208,7 @@ fn puts(s: &str) {
 }
 
 fn put_u32(v: u32) {
-    let d = [
-        (v / 1000) % 10, (v / 100) % 10, (v / 10) % 10, v % 10,
-    ];
+    let d = [(v / 1000) % 10, (v / 100) % 10, (v / 10) % 10, v % 10];
     for x in d {
         putc(b'0' + x as u8);
     }
@@ -216,23 +216,43 @@ fn put_u32(v: u32) {
 
 fn put_u32_hex(v: u32) {
     let nybbles = [
-        (v >> 28) & 0xF, (v >> 24) & 0xF, (v >> 20) & 0xF, (v >> 16) & 0xF,
-        (v >> 12) & 0xF, (v >> 8) & 0xF, (v >> 4) & 0xF, v & 0xF,
+        (v >> 28) & 0xF,
+        (v >> 24) & 0xF,
+        (v >> 20) & 0xF,
+        (v >> 16) & 0xF,
+        (v >> 12) & 0xF,
+        (v >> 8) & 0xF,
+        (v >> 4) & 0xF,
+        v & 0xF,
     ];
     puts("0x");
     for n in nybbles {
-        putc(if n < 10 { b'0' + n as u8 } else { b'a' + (n - 10) as u8 });
+        putc(if n < 10 {
+            b'0' + n as u8
+        } else {
+            b'a' + (n - 10) as u8
+        });
     }
 }
 
 fn put_u64_hex(v: u64) {
     let nybbles = [
-        (v >> 60) & 0xF, (v >> 56) & 0xF, (v >> 52) & 0xF, (v >> 48) & 0xF,
-        (v >> 44) & 0xF, (v >> 40) & 0xF, (v >> 36) & 0xF, (v >> 32) & 0xF,
+        (v >> 60) & 0xF,
+        (v >> 56) & 0xF,
+        (v >> 52) & 0xF,
+        (v >> 48) & 0xF,
+        (v >> 44) & 0xF,
+        (v >> 40) & 0xF,
+        (v >> 36) & 0xF,
+        (v >> 32) & 0xF,
     ];
     puts("0x");
     for n in nybbles {
-        putc(if n < 10 { b'0' + n as u8 } else { b'a' + (n - 10) as u8 });
+        putc(if n < 10 {
+            b'0' + n as u8
+        } else {
+            b'a' + (n - 10) as u8
+        });
     }
     put_u32_hex(v as u32);
 }
@@ -245,7 +265,7 @@ fn put_u64_hex(v: u64) {
 static PANIC_REGS: SyncUnsafeCell<[u64; 25]> = SyncUnsafeCell::new([0; 25]);
 
 fn raw_reg_dump() {
-let regs = PANIC_REGS.get().cast::<u64>();
+    let regs = PANIC_REGS.get().cast::<u64>();
     unsafe {
         core::arch::asm!(
             // Slots: [0]SPSR [1]ELR [2]ESR [3..21]x0..x18 [22]x30
@@ -290,7 +310,11 @@ let regs = PANIC_REGS.get().cast::<u64>();
 fn cntfrq() -> u64 {
     let f: u64;
     unsafe { core::arch::asm!("mrs {}, CNTFRQ_EL0", out(reg) f, options(nomem, nostack)) }
-    if f == 0 { 1_000_000 } else { f }
+    if f == 0 {
+        1_000_000
+    } else {
+        f
+    }
 }
 
 fn cntvct() -> u64 {
@@ -316,9 +340,9 @@ const MAX_WAITERS: usize = 8;
 
 /// Thread states.
 const TS_READY: u8 = 0;
-const TS_SEM: u8 = 1;   // blocked on a semaphore
-const TS_GET: u8 = 2;   // blocked on a message-queue get
-const TS_PUT: u8 = 3;   // blocked on a message-queue put
+const TS_SEM: u8 = 1; // blocked on a semaphore
+const TS_GET: u8 = 2; // blocked on a message-queue get
+const TS_PUT: u8 = 3; // blocked on a message-queue put
 const TS_SLEEP: u8 = 4; // blocked until its deadline
 const TS_EXIT: u8 = 5;
 
@@ -337,7 +361,12 @@ struct GuestJb {
 }
 
 const fn jb_zeroed() -> GuestJb {
-    GuestJb { x19x28: [0; 10], fp: 0, lr: 0, sp: 0 }
+    GuestJb {
+        x19x28: [0; 10],
+        fp: 0,
+        lr: 0,
+        sp: 0,
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -374,7 +403,11 @@ struct Sem {
 }
 
 const fn sem_zeroed() -> Sem {
-    Sem { count: 0, waiters: [0; MAX_WAITERS], n_waiters: 0 }
+    Sem {
+        count: 0,
+        waiters: [0; MAX_WAITERS],
+        n_waiters: 0,
+    }
 }
 
 /// Bounded message queue (Zephyr k_msgq model).
@@ -516,9 +549,7 @@ fn dispatch() -> ! {
             CUR.store(next, Ordering::Relaxed);
             // Hand `gs_restore` a raw pointer: the reference must not
             // outlive the switch into a different guest context.
-            let jb = core::ptr::addr_of!(
-                (*THREADS.get().cast::<Tcb>().add(next as usize)).jb
-            );
+            let jb = core::ptr::addr_of!((*THREADS.get().cast::<Tcb>().add(next as usize)).jb);
             gs_restore(jb);
         } else {
             CUR.store(-1, Ordering::Relaxed);
@@ -681,8 +712,7 @@ fn k_msgq_get(q: *mut Msgq, out: &mut [u8]) -> usize {
 /// k_thread_create: seed a fresh thread context (entry wrapper, private
 /// stack, x19 = thread id).
 fn k_thread_create(entry: usize, prio: u8, tid: usize) {
-    let stack_top =
-        core::ptr::addr_of!(THREAD_STACKS) as usize + tid * 8192 + 8192;
+    let stack_top = core::ptr::addr_of!(THREAD_STACKS) as usize + tid * 8192 + 8192;
     let t = &mut threads()[tid];
     t.state = TS_READY;
     t.prio = prio;
@@ -788,8 +818,7 @@ unsafe fn drain_virtq(base: *mut u8, tenant_id: u8) {
         let opcode = core::ptr::read_volatile(buf);
         if opcode == OP_PRINT {
             let payload_len = core::ptr::read_volatile(buf.add(3)) as usize;
-            let payload =
-                core::slice::from_raw_parts(buf.add(4), payload_len.min(BUF_SIZE - 4));
+            let payload = core::slice::from_raw_parts(buf.add(4), payload_len.min(BUF_SIZE - 4));
 
             puts("[T");
             put_u32(tenant_id as u32);
@@ -804,7 +833,8 @@ unsafe fn drain_virtq(base: *mut u8, tenant_id: u8) {
             core::ptr::write_volatile(buf.add(1), 0u8);
             core::ptr::write_volatile(buf.add(2), 0u8);
             core::ptr::write_volatile(buf.add(3), 4u8);
-            buf.add(4).copy_from((payload_len as u32).to_le_bytes().as_ptr(), 4);
+            buf.add(4)
+                .copy_from((payload_len as u32).to_le_bytes().as_ptr(), 4);
 
             vq_put_used(base, &mut *LAST_USED.get(), desc_idx, 8u32);
             handled += 1;
@@ -1016,9 +1046,7 @@ pub extern "C" fn _start() -> ! {
     let base = shmem_phys as *mut u8;
 
     // Tenant id published by the kernel (info block +4).
-    let tenant_id = unsafe {
-        core::ptr::read_volatile((base.add(TENANT_ID_OFF)) as *const u32)
-    };
+    let tenant_id = unsafe { core::ptr::read_volatile((base.add(TENANT_ID_OFF)) as *const u32) };
 
     // The kernel's info block must be present before we publish anything.
     loop {

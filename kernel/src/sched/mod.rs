@@ -73,7 +73,11 @@ pub struct Message {
 
 impl Message {
     pub const fn new(mtype: u32) -> Self {
-        Self { src: 0, mtype, data: [0u32; 8] }
+        Self {
+            src: 0,
+            mtype,
+            data: [0u32; 8],
+        }
     }
 }
 

@@ -56,7 +56,7 @@ pub fn init() {
         | (0b01 << 24) | (0b01 << 26)  // IRGN1, ORGN1
         | (0b11 << 28)                  // SH1
         | (0b10 << 30)                  // TG1 = 4 KiB
-        | (1 << 37);                    // TBI0 — ignore top byte tag
+        | (1 << 37); // TBI0 — ignore top byte tag
 
     // MAIR_EL1: two memory attribute indices.
     //   Attr0 = 0xFF → Normal, Inner/Outer WB/WA/RA (for DRAM)

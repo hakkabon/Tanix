@@ -42,7 +42,10 @@ impl LogSink {
 
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
-    let mut sink = LogSink { buf: [0u8; 128], len: 0 };
+    let mut sink = LogSink {
+        buf: [0u8; 128],
+        len: 0,
+    };
     let _ = write!(sink, "\n\n[server PANIC] ");
     if let Some(loc) = info.location() {
         let _ = write!(sink, "{}:{} ", loc.file(), loc.line());

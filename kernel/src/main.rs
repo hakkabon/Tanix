@@ -423,12 +423,11 @@ pub extern "C" fn kmain_entry(dtb: usize) -> ! {
     unsafe {
         extern "C" {
             static __bss_start: u8;
-            static __bss_end:   u8;
+            static __bss_end: u8;
             static __stack_top: u8;
         }
         let bss_start = core::ptr::addr_of!(__bss_start) as *mut u8;
-        let bss_len   = (core::ptr::addr_of!(__bss_end) as usize)
-            .saturating_sub(bss_start as usize);
+        let bss_len = (core::ptr::addr_of!(__bss_end) as usize).saturating_sub(bss_start as usize);
         core::ptr::write_bytes(bss_start, 0, bss_len);
         core::arch::asm!(
             "mov sp, {top}",
@@ -463,11 +462,13 @@ pub extern "C" fn kmain_secondary_entry() -> ! {
     // (kernel identity map) and SCTLR_EL1.M — the identity map means all
     // kernel addresses equal physical addresses, exactly like CPU 0.
     arch::aarch64::mmu::init();
-    unsafe { mem::page_table::enable_secondary(); }
+    unsafe {
+        mem::page_table::enable_secondary();
+    }
 
     arch::aarch64::exception::init(); // VBAR_EL1 (reset value is 0)
-    arch::aarch64::gic::init();       // this CPU's redistributor + ICC
-    arch::aarch64::timer::init();     // disarm until the tick is armed
+    arch::aarch64::gic::init(); // this CPU's redistributor + ICC
+    arch::aarch64::timer::init(); // disarm until the tick is armed
 
     // Preemption tick on this CPU: PPI 30 is per-CPU by definition.
     arch::aarch64::gic::enable_irq(30);
@@ -504,22 +505,28 @@ fn kmain(dtb: usize) -> ! {
     if efi.booted_from_efi {
         log::info!(
             "phase 18: UEFI boot — system table {:#x}, rsdp {:#x}, dtb {:#x}",
-            efi.systab, efi.rsdp, dtb
+            efi.systab,
+            efi.rsdp,
+            dtb
         );
         match &acpi {
-            Some(i) => log::info!(
+            Some(i) => {
+                log::info!(
                 "phase 18: ACPI machine — GICD={:#x} GICR={:#x} ITS={:#x} UART={:#x} ECAM={:#x}",
                 i.gic_dist_base, i.gic_redist_base, i.its_base, i.uart_base, i.ecam_base
-            ),
-            None => log::warn!(
-                "phase 18: no usable ACPI tables — falling back to machine defaults"
-            ),
+            )
+            }
+            None => {
+                log::warn!("phase 18: no usable ACPI tables — falling back to machine defaults")
+            }
         }
     }
 
     // ── Phase 2: memory + hypervisor ─────────────────────────────────────────
     let kernel_end = {
-        extern "C" { static __kernel_end: u8; }
+        extern "C" {
+            static __kernel_end: u8;
+        }
         core::ptr::addr_of!(__kernel_end) as usize
     };
     log::info!("kernel image ends at {:#x}", kernel_end);
@@ -541,8 +548,12 @@ fn kmain(dtb: usize) -> ! {
         dtb
     );
 
-    unsafe { mem::frame::init(kernel_end, ram_base, ram_size); }
-    unsafe { mem::page_table::enable(ram_base, ram_size); }
+    unsafe {
+        mem::frame::init(kernel_end, ram_base, ram_size);
+    }
+    unsafe {
+        mem::page_table::enable(ram_base, ram_size);
+    }
 
     // Reserve the server regions in the frame allocator *before* any
     // dynamic allocation (shmem, guest RAM, framebuffers): the regions are
@@ -616,10 +627,8 @@ fn kmain(dtb: usize) -> ! {
     // VirtIO driver finds its VirtqueueConfig there.
 
     // 1. Allocate and share the VirtQueue region.
-    let shmem_handle = unsafe {
-        vm::shmem::alloc_shmem(4, hv)
-            .expect("phase 3: failed to allocate shmem")
-    };
+    let shmem_handle =
+        unsafe { vm::shmem::alloc_shmem(4, hv).expect("phase 3: failed to allocate shmem") };
     let shmem_phys = unsafe {
         vm::shmem::region_for(shmem_handle)
             .expect("phase 3: shmem not found")
@@ -630,38 +639,39 @@ fn kmain(dtb: usize) -> ! {
     // 2. Register the inter-VM doorbell (SGI 1, VM handle = 1).
     //    Retained for the Gunyah path; the cooperative demo communicates
     //    via the yield pair instead of interrupts.
-    let doorbell = hypervisor::doorbell::register(1, 1)
-        .expect("phase 3: failed to register doorbell");
+    let doorbell =
+        hypervisor::doorbell::register(1, 1).expect("phase 3: failed to register doorbell");
 
     // 3. Initialise the VirtIO transport (writes VirtqueueConfig into shmem).
-    let mut transport = unsafe {
-        virtio::transport::VirtioTransport::new(shmem_phys, doorbell)
-    };
+    let mut transport = unsafe { virtio::transport::VirtioTransport::new(shmem_phys, doorbell) };
     log::info!("phase 3: VirtIO transport ready");
 
     // 4. Create and launch the Zephyr guest VM.
     //    Boot args: x4 = shmem base, x5 = kernel yield function.  The guest
     //    uses the yield function to hand control back between messages.
     const GUEST_RAM_PAGES: usize = 256; // 1 MiB
-    let boot_args: [u64; 2] = [
-        shmem_phys as u64,
-        vm::yield_fn_addr() as u64,
-    ];
+    let boot_args: [u64; 2] = [shmem_phys as u64, vm::yield_fn_addr() as u64];
     let guest_handle = unsafe {
-        vm::create_vm("zephyr-stub", ZEPHYR_STUB_BIN, GUEST_RAM_PAGES, hv, boot_args)
-            .expect("phase 3: failed to create guest VM")
+        vm::create_vm(
+            "zephyr-stub",
+            ZEPHYR_STUB_BIN,
+            GUEST_RAM_PAGES,
+            hv,
+            boot_args,
+        )
+        .expect("phase 3: failed to create guest VM")
     };
 
     log::info!(
         "phase 3: launching guest VM {:?} (shmem={:#x})",
-        guest_handle, shmem_phys
+        guest_handle,
+        shmem_phys
     );
 
     // 5. Enter the guest.  This switches the CPU into the guest; it returns
     //    when the guest yields control back (right after its boot banner).
     unsafe {
-        vm::start_vm(guest_handle, hv)
-            .expect("phase 3: vm_start failed");
+        vm::start_vm(guest_handle, hv).expect("phase 3: vm_start failed");
     }
 
     // ── Phase 3: drive the VirtIO ping-pong ──────────────────────────────────
@@ -684,14 +694,15 @@ fn kmain(dtb: usize) -> ! {
         unsafe {
             transport.send_print(text, hv);
 
-            vm::resume_vm(guest_handle, hv)
-                .expect("phase 3: vm_resume failed");
+            vm::resume_vm(guest_handle, hv).expect("phase 3: vm_resume failed");
 
             let mut got_reply = false;
             transport.poll_replies(|desc_idx, op, printed| {
                 log::info!(
                     "virtio: reply desc={} op={:?} printed={}",
-                    desc_idx, op, printed
+                    desc_idx,
+                    op,
+                    printed
                 );
                 got_reply = true;
             });
@@ -699,10 +710,7 @@ fn kmain(dtb: usize) -> ! {
             if got_reply {
                 log::info!("phase 3: round {} — Echo received", round);
             } else {
-                log::warn!(
-                    "phase 3: round {} — no Echo (guest not answering)",
-                    round
-                );
+                log::warn!("phase 3: round {} — no Echo (guest not answering)", round);
             }
         }
     }
@@ -756,7 +764,8 @@ fn kmain(dtb: usize) -> ! {
     }
     log::info!(
         "phase 14: info block published (msgq={:?} doorbell={:?} service={:#x})",
-        mq, bell,
+        mq,
+        bell,
         hypervisor::doorbell::vmm_service as *const () as usize
     );
 
@@ -770,8 +779,7 @@ fn kmain(dtb: usize) -> ! {
     // 1. Run the guest once so it reads the info block and blocks on the
     //    empty queue (guest_state → WAITING, then yield).
     unsafe {
-        vm::resume_vm(guest_handle, hv)
-            .expect("phase 14: first resume failed");
+        vm::resume_vm(guest_handle, hv).expect("phase 14: first resume failed");
     }
     if guest_info_state(shmem_phys) == GUEST_WAITING {
         log::info!("phase 14: guest asleep on the queue — ringing doorbells");
@@ -790,8 +798,7 @@ fn kmain(dtb: usize) -> ! {
             1 => b"ping-1",
             _ => b"ping-2",
         };
-        hv.msgq_send(mq, text)
-            .expect("phase 14: msgq_send failed");
+        hv.msgq_send(mq, text).expect("phase 14: msgq_send failed");
         hv.doorbell_send(bell)
             .expect("phase 14: doorbell_send failed");
         unsafe {
@@ -825,18 +832,18 @@ fn kmain(dtb: usize) -> ! {
         }
         core::hint::spin_loop();
     }
-    let (rings, deliveries) = hypervisor::doorbell::stats(bell)
-        .expect("phase 14: doorbell stats");
+    let (rings, deliveries) = hypervisor::doorbell::stats(bell).expect("phase 14: doorbell stats");
     log::info!(
         "phase 14: doorbell delivered (rings={} deliveries={}, coalesced={})",
-        rings, deliveries, rings - deliveries
+        rings,
+        deliveries,
+        rings - deliveries
     );
 
     // 4. Resume the woken guest once: it drains all three pings and
     //    replies, then blocks on the (now empty) queue again.
     unsafe {
-        vm::resume_vm(guest_handle, hv)
-            .expect("phase 14: drain resume failed");
+        vm::resume_vm(guest_handle, hv).expect("phase 14: drain resume failed");
     }
     log::info!("phase 14: guest ran and drained the queue");
 
@@ -869,8 +876,7 @@ fn kmain(dtb: usize) -> ! {
         core::arch::asm!("msr daifclr, #2", options(nomem, nostack)); // clear I
     }
     unsafe {
-        vm::resume_vm(guest_handle, hv)
-            .expect("phase 14: finale resume failed");
+        vm::resume_vm(guest_handle, hv).expect("phase 14: finale resume failed");
     }
     {
         let mut ack = [0u8; hypervisor::MSGQ_MAX_MSG_SIZE];
@@ -886,11 +892,13 @@ fn kmain(dtb: usize) -> ! {
         "phase 14: guest parked (state={}) — demo complete",
         guest_info_state(shmem_phys)
     );
-    let (tot_rings, tot_deliveries) = hypervisor::doorbell::stats(bell)
-        .expect("phase 14: doorbell stats");
+    let (tot_rings, tot_deliveries) =
+        hypervisor::doorbell::stats(bell).expect("phase 14: doorbell stats");
     log::info!(
         "phase 14: doorbell totals — rings={} deliveries={} (coalesced={})",
-        tot_rings, tot_deliveries, tot_rings - tot_deliveries
+        tot_rings,
+        tot_deliveries,
+        tot_rings - tot_deliveries
     );
     log::info!("phase 14: doorbell message-queue demo complete");
 
@@ -924,18 +932,14 @@ fn kmain(dtb: usize) -> ! {
     let mut tenants: [vm::sched::Tenant; 3] = core::array::from_fn(|i| {
         let name = TENANT_NAMES[i];
         let shmem = unsafe {
-            vm::shmem::alloc_shmem(4, hv)
-                .expect("phase 21: failed to allocate tenant shmem")
+            vm::shmem::alloc_shmem(4, hv).expect("phase 21: failed to allocate tenant shmem")
         };
         let shmem_phys = unsafe {
             vm::shmem::region_for(shmem)
                 .expect("phase 21: tenant shmem not found")
                 .phys
         };
-        let boot: [u64; 2] = [
-            shmem_phys as u64,
-            vm::yield_fn_addr() as u64,
-        ];
+        let boot: [u64; 2] = [shmem_phys as u64, vm::yield_fn_addr() as u64];
         let handle = unsafe {
             vm::create_vm(name, RTOS_GUEST_BIN, TENANT_RAM_PAGES, hv, boot)
                 .expect("phase 21: failed to create tenant VM")
@@ -943,12 +947,13 @@ fn kmain(dtb: usize) -> ! {
         let bell = hv
             .doorbell_create(handle, 3 + i as u32) // SGIs 3-5 = tenant doorbells
             .expect("phase 21: doorbell_create failed");
-        let transport = unsafe {
-            virtio::transport::VirtioTransport::new(shmem_phys, bell)
-        };
+        let transport = unsafe { virtio::transport::VirtioTransport::new(shmem_phys, bell) };
         log::info!(
             "phase 21: tenant '{}' ready (vm={:?} shmem={:#x} bell={:?})",
-            name, handle, shmem_phys, bell
+            name,
+            handle,
+            shmem_phys,
+            bell
         );
         vm::sched::Tenant::new(name, handle, shmem_phys, transport)
     });
@@ -956,15 +961,19 @@ fn kmain(dtb: usize) -> ! {
     // The rotation: 2 ticks (20 ms) per slice.  Each guest's demo spans
     // several slices, so the tick demonstrably cuts each RTOS mid-thread.
     unsafe {
-        vm::sched::run(&mut tenants, 2, 200, hv)
-            .expect("phase 21: tenant scheduler failed");
+        vm::sched::run(&mut tenants, 2, 200, hv).expect("phase 21: tenant scheduler failed");
     }
 
     // Summary: per-tenant scheduling statistics.
     for (i, t) in tenants.iter().enumerate() {
         log::info!(
             "phase 21: tenant {} ({}) — runs={} preempts={} yields={} echoes={}{}",
-            i, t.name_str(), t.runs, t.preempts, t.yields, t.echoes,
+            i,
+            t.name_str(),
+            t.runs,
+            t.preempts,
+            t.yields,
+            t.echoes,
             if t.parked { " (parked)" } else { "" }
         );
     }
@@ -1027,7 +1036,9 @@ fn kmain(dtb: usize) -> ! {
         && !efi.booted_from_efi
     {
         let kernel_start = {
-            extern "C" { static __kernel_start: u8; }
+            extern "C" {
+                static __kernel_start: u8;
+            }
             core::ptr::addr_of!(__kernel_start) as usize
         };
         // Measure only the immutable image ([_start, .bss)): .bss holds the
@@ -1035,19 +1046,35 @@ fn kmain(dtb: usize) -> ! {
         // mutates between the local hash and the monitor's own read —
         // including them would make a mismatch unconditional.
         let measure_end = {
-            extern "C" { static __bss_start: u8; }
+            extern "C" {
+                static __bss_start: u8;
+            }
             core::ptr::addr_of!(__bss_start) as usize
         };
         let local = fnv1a(kernel_start, measure_end - kernel_start);
-        let measured = arch::aarch64::monitor::secure_measure_smc(kernel_start, measure_end - kernel_start);
+        let measured =
+            arch::aarch64::monitor::secure_measure_smc(kernel_start, measure_end - kernel_start);
         log::info!(
             "phase 16: TCB measurement of kernel image \
              ({:#x}..{:#x}): monitor={:#x} local={:#x} {}",
-            kernel_start, measure_end, measured, local,
-            if measured == local { "match" } else { "MISMATCH" }
+            kernel_start,
+            measure_end,
+            measured,
+            local,
+            if measured == local {
+                "match"
+            } else {
+                "MISMATCH"
+            }
         );
-        log::info!("phase 16: PSCI version via monitor: {:#x}", arch::aarch64::monitor::psci_version_smc());
-        log::info!("phase 16: secure monotonic counter: {}", arch::aarch64::monitor::secure_counter_incr());
+        log::info!(
+            "phase 16: PSCI version via monitor: {:#x}",
+            arch::aarch64::monitor::psci_version_smc()
+        );
+        log::info!(
+            "phase 16: secure monotonic counter: {}",
+            arch::aarch64::monitor::secure_counter_incr()
+        );
         arch::aarch64::monitor::secure_banner();
         // Two secure-world sessions: the payload counts secure timer ticks
         // (~50 ms each) for 2500 loop iterations, then hands back.
@@ -1091,10 +1118,7 @@ fn kmain(dtb: usize) -> ! {
 
     if server::available() && !arch::aarch64::machine::is_sbsa_ref() {
         let display = server::spawn_by_name("display");
-        log::info!(
-            "phase 5: display server spawned (display={:?})",
-            display
-        );
+        log::info!("phase 5: display server spawned (display={:?})", display);
     }
 
     // ── Phase 8/9/10: window manager, ramfs, shell, net + app registry ──────
@@ -1135,7 +1159,9 @@ fn kmain(dtb: usize) -> ! {
             let shell = server::spawn_by_name("shell");
             log::info!(
                 "phase 9: desktop servers spawned (wm={:?}, ramfs={:?}, shell={:?})",
-                wm, ramfs, shell
+                wm,
+                ramfs,
+                shell
             );
         }
         let net = server::spawn_by_name("net");
@@ -1144,7 +1170,10 @@ fn kmain(dtb: usize) -> ! {
         let pong = server::spawn_by_name("pong");
         log::info!(
             "phase 9/10: core servers spawned (net={:?}, hog={:?}, ping={:?}, pong={:?})",
-            net, hog, ping, pong
+            net,
+            hog,
+            ping,
+            pong
         );
 
         // Phase 20: the filesystem server (FAT16 over virtio-blk, PCI —
@@ -1217,9 +1246,7 @@ fn guest_info_state(shmem_phys: usize) -> u32 {
     const VMM_INFO_OFF: usize = 0x2000;
     const STATE_OFF: usize = 20;
     unsafe {
-        core::ptr::read_volatile(
-            (shmem_phys as usize + VMM_INFO_OFF + STATE_OFF) as *const u32,
-        )
+        core::ptr::read_volatile((shmem_phys as usize + VMM_INFO_OFF + STATE_OFF) as *const u32)
     }
 }
 

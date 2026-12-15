@@ -11,8 +11,8 @@
 //! read-only-for-write, device, or over-long buffer fails with `-EFAULT`
 //! (or `-E2BIG`) instead of being dereferenced.
 
-use core::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
 use crate::abi::{BootInfo, Message};
+use core::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
 
 // ── Syscall numbers (must match `kernel/src/ipc/syscall.rs`) ─────────────────
 
@@ -98,7 +98,12 @@ pub fn send(dst: u32, msg: &Message) -> i32 {
 pub fn receive(filter: i32) -> (u32, Message) {
     let mut msg = Message::new(0);
     let rc = unsafe {
-        raw_syscall(SYS_RECEIVE, filter as u64, &mut msg as *mut Message as u64, 0)
+        raw_syscall(
+            SYS_RECEIVE,
+            filter as u64,
+            &mut msg as *mut Message as u64,
+            0,
+        )
     };
     ((rc as i32).max(0) as u32, msg)
 }
@@ -273,13 +278,25 @@ pub fn keybox_gen(id: u64) -> i32 {
 /// EL3 keybox.  The key itself never leaves the secure world.  Returns 0,
 /// or -1 (unknown key / too large / counter wrap).
 pub fn keybox_seal(id: u64, buf: &mut [u8]) -> i32 {
-    unsafe { raw_syscall(SYS_KEYBOX_SEAL, id, buf.as_mut_ptr() as u64, buf.len() as u64) as i32 }
+    unsafe {
+        raw_syscall(
+            SYS_KEYBOX_SEAL,
+            id,
+            buf.as_mut_ptr() as u64,
+            buf.len() as u64,
+        ) as i32
+    }
 }
 
 /// `keybox_unseal(id, buf)` — inverse of `keybox_seal`.
 pub fn keybox_unseal(id: u64, buf: &mut [u8]) -> i32 {
     unsafe {
-        raw_syscall(SYS_KEYBOX_UNSEAL, id, buf.as_mut_ptr() as u64, buf.len() as u64) as i32
+        raw_syscall(
+            SYS_KEYBOX_UNSEAL,
+            id,
+            buf.as_mut_ptr() as u64,
+            buf.len() as u64,
+        ) as i32
     }
 }
 

@@ -52,9 +52,22 @@ static BAR_WINDOW_RT: AtomicUsize = AtomicUsize::new(BAR_WINDOW_VIRT);
 pub fn pci_init() {
     let m = unsafe { sys::boot_info().machine };
     let sbsa = m == MACHINE_SBSA_REF;
-    ECAM_BASE_RT.store(if sbsa { ECAM_BASE_SBSA } else { ECAM_BASE_VIRT }, Ordering::Relaxed);
-    INTX_BASE_RT.store(if sbsa { INTX_BASE_SBSA } else { INTX_BASE_VIRT }, Ordering::Relaxed);
-    BAR_WINDOW_RT.store(if sbsa { BAR_WINDOW_SBSA } else { BAR_WINDOW_VIRT }, Ordering::Relaxed);
+    ECAM_BASE_RT.store(
+        if sbsa { ECAM_BASE_SBSA } else { ECAM_BASE_VIRT },
+        Ordering::Relaxed,
+    );
+    INTX_BASE_RT.store(
+        if sbsa { INTX_BASE_SBSA } else { INTX_BASE_VIRT },
+        Ordering::Relaxed,
+    );
+    BAR_WINDOW_RT.store(
+        if sbsa {
+            BAR_WINDOW_SBSA
+        } else {
+            BAR_WINDOW_VIRT
+        },
+        Ordering::Relaxed,
+    );
 }
 
 /// The active ECAM base.

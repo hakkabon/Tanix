@@ -130,7 +130,11 @@ pub extern "C" fn server_main(_info: *const BootInfo) -> ! {
             M_DISPLAY_TICK => {
                 let p = match tablet.as_mut() {
                     Some(t) => t.poll(),
-                    None => input::Pointer { x: 0, y: 0, buttons: 0 },
+                    None => input::Pointer {
+                        x: 0,
+                        y: 0,
+                        buttons: 0,
+                    },
                 };
                 let px = p.x * mode.width / input::ABS_MAX;
                 let py = p.y * mode.height / input::ABS_MAX;
@@ -162,16 +166,7 @@ pub extern "C" fn server_main(_info: *const BootInfo) -> ! {
                 let base = ((msg.data[1] as u64) << 32) | msg.data[0] as u64;
                 let (sx, sy, sw, sh) = (msg.data[2], msg.data[3], msg.data[4], msg.data[5]);
                 let (dx, dy) = (msg.data[6], msg.data[7]);
-                gpu.blit(
-                    base as *const u8,
-                    sw as usize * 4,
-                    sx,
-                    sy,
-                    sw,
-                    sh,
-                    dx,
-                    dy,
-                );
+                gpu.blit(base as *const u8, sw as usize * 4, sx, sy, sw, sh, dx, dy);
                 reply(src, M_DISPLAY_DONE, &[1]);
             }
 

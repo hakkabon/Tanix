@@ -151,7 +151,14 @@ impl NetStack {
         true
     }
 
-    fn arp_reply(&mut self, q: &mut OutQueue, dst_mac: [u8; 6], sender_ip: [u8; 4], target_mac: [u8; 6], target_ip: [u8; 4]) -> bool {
+    fn arp_reply(
+        &mut self,
+        q: &mut OutQueue,
+        dst_mac: [u8; 6],
+        sender_ip: [u8; 4],
+        target_mac: [u8; 6],
+        target_ip: [u8; 4],
+    ) -> bool {
         let start = match q.push(14 + 28) {
             Some(s) => s,
             None => return false,
@@ -175,13 +182,19 @@ impl NetStack {
     }
 
     fn handle_arp(&mut self, frame: &[u8], q: &mut OutQueue) {
-        let Some(peer) = crate::ip::parse_eth(frame) else { return };
+        let Some(peer) = crate::ip::parse_eth(frame) else {
+            return;
+        };
         let (_, src_mac, _) = peer;
         let a = 14;
         if frame.len() < a + 28 {
             return;
         }
-        if get_u16(frame, a) != 1 || get_u16(frame, a + 2) != 0x0800 || frame[a + 4] != 6 || frame[a + 5] != 4 {
+        if get_u16(frame, a) != 1
+            || get_u16(frame, a + 2) != 0x0800
+            || frame[a + 4] != 6
+            || frame[a + 5] != 4
+        {
             return;
         }
         let mut sender_mac = [0u8; 6];
@@ -307,7 +320,14 @@ impl NetStack {
     }
 
     /// Send a datagram from endpoint `idx` to `dst_ip:dst_port`.
-    pub fn udp_send(&mut self, idx: usize, dst_ip: [u8; 4], dst_port: u16, payload: &[u8], q: &mut OutQueue) -> bool {
+    pub fn udp_send(
+        &mut self,
+        idx: usize,
+        dst_ip: [u8; 4],
+        dst_port: u16,
+        payload: &[u8],
+        q: &mut OutQueue,
+    ) -> bool {
         let Some(e) = self.udp.get(idx).and_then(|o| o.as_ref()) else {
             return false;
         };
@@ -359,7 +379,13 @@ impl NetStack {
     }
 
     /// Active open: SYN goes out immediately (gateway must be resolved).
-    pub fn tcp_connect(&mut self, dst_ip: [u8; 4], dst_port: u16, now: u64, q: &mut OutQueue) -> Option<usize> {
+    pub fn tcp_connect(
+        &mut self,
+        dst_ip: [u8; 4],
+        dst_port: u16,
+        now: u64,
+        q: &mut OutQueue,
+    ) -> Option<usize> {
         let Some(dst_mac) = self.dst_mac(dst_ip) else {
             return None;
         };
@@ -535,7 +561,14 @@ impl NetStack {
         }
     }
 
-    fn handle_tcp(&mut self, seg: &[u8], src_ip: [u8; 4], src_mac: [u8; 6], now: u64, q: &mut OutQueue) {
+    fn handle_tcp(
+        &mut self,
+        seg: &[u8],
+        src_ip: [u8; 4],
+        src_mac: [u8; 6],
+        now: u64,
+        q: &mut OutQueue,
+    ) {
         if seg.len() < 20 {
             return;
         }
@@ -564,7 +597,18 @@ impl NetStack {
                     ip_id: &mut self.ip_id,
                     q,
                 };
-                push_tcp_frame(&mut ctx, src_mac, src_ip, dport, sport, 0, ack_rst, FLAG_RST | FLAG_ACK, 0, &[]);
+                push_tcp_frame(
+                    &mut ctx,
+                    src_mac,
+                    src_ip,
+                    dport,
+                    sport,
+                    0,
+                    ack_rst,
+                    FLAG_RST | FLAG_ACK,
+                    0,
+                    &[],
+                );
             }
             return;
         };
@@ -598,7 +642,9 @@ impl NetStack {
     /// Called by the server every event-loop round.
     pub fn poll(&mut self, now: u64, q: &mut OutQueue) {
         for i in 0..MAX_TCP {
-            let Some(s) = self.tcp[i].as_mut() else { continue };
+            let Some(s) = self.tcp[i].as_mut() else {
+                continue;
+            };
             let mut ctx = TxCtx {
                 mac: self.mac,
                 my_ip: self.my_ip,

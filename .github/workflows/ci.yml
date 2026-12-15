@@ -30,11 +30,13 @@ jobs:
           components: clippy
       - uses: extractions/setup-just@v2
       - uses: Swatinem/rust-cache@v2
-      - name: cargo check (kernel)
+      - name: cargo fmt --check (whole workspace)
+        run: just fmt-check
+      - name: cargo check (kernel, locked)
         run: just check
-      - name: clippy (whole workspace, warnings as errors)
+      - name: clippy (whole workspace, locked, warnings as errors)
         run: just lint-all
-      - name: host unit tests (CAN codec/state machine, FAT16 parser, scheduler policy)
+      - name: cargo test (host-testable crates, locked)
         run: just test
 
   # ── virt: build the SMP/socket server set + kernel, boot, assert ───────────

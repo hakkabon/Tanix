@@ -88,7 +88,13 @@ pub extern "C" fn server_main(_info: *const BootInfo) -> ! {
             // 5×7 glyph at scale 6 → 30×42 px, centered in the 84 px button.
             let mut s = StrBuf::new();
             s.push_str(if glyph == '+' { "+" } else { "-" });
-            win.draw_text(bx + (BTN_SIZE as i32 - 30) / 2, BTN_Y + (BTN_SIZE as i32 - 42) / 2, 6, (0xf0, 0xf2, 0xf8), s.as_str());
+            win.draw_text(
+                bx + (BTN_SIZE as i32 - 30) / 2,
+                BTN_Y + (BTN_SIZE as i32 - 42) / 2,
+                6,
+                (0xf0, 0xf2, 0xf8),
+                s.as_str(),
+            );
         }
 
         win.flush();

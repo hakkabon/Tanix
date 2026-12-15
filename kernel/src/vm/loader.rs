@@ -231,10 +231,7 @@ pub fn load_flat_full(
         })
     } else {
         if image.len() > ram_size {
-            log::error!(
-                "loader: image {} B > ram {} B",
-                image.len(), ram_size
-            );
+            log::error!("loader: image {} B > ram {} B", image.len(), ram_size);
             return Err(HvError::NoMemory);
         }
         load_raw(image, ram_base)?;
@@ -260,7 +257,9 @@ fn load_raw(image: &[u8], ram_base: PhysAddr) -> Result<PhysAddr, HvError> {
     }
     log::info!(
         "loader: raw binary {} B → {:#x}, entry={:#x}",
-        image.len(), ram_base, ram_base
+        image.len(),
+        ram_base,
+        ram_base
     );
     Ok(ram_base)
 }
@@ -276,18 +275,13 @@ struct ElfImage {
 /// Returns the entry point, the highest `vaddr + memsz` across LOAD
 /// segments (already validated to fit) and the page-aligned permission
 /// ranges of the executable / read-only segments.
-fn load_elf64(
-    image: &[u8],
-    ram_base: PhysAddr,
-    ram_size: usize,
-) -> Result<ElfImage, HvError> {
+fn load_elf64(image: &[u8], ram_base: PhysAddr, ram_size: usize) -> Result<ElfImage, HvError> {
     // SAFETY: we have already confirmed image.len() >= 64.
     let hdr: &Elf64Hdr = unsafe { &*(image.as_ptr() as *const Elf64Hdr) };
 
     // Validate magic / class / endianness / machine.
-    if hdr.e_ident[4] != ELFCLASS64
-        || hdr.e_ident[5] != ELFDATA2LSB
-        || { hdr.e_machine } != EM_AARCH64
+    if hdr.e_ident[4] != ELFCLASS64 || hdr.e_ident[5] != ELFDATA2LSB || { hdr.e_machine }
+        != EM_AARCH64
     {
         log::error!("loader: ELF header validation failed");
         return Err(HvError::NotSupported);
@@ -305,7 +299,9 @@ fn load_elf64(
 
     log::info!(
         "loader: ELF64 entry={:#x} phdrs={} @ off={:#x}",
-        entry, phnum, phoff
+        entry,
+        phnum,
+        phoff
     );
 
     // First pass: validate the program headers, compute the LOAD footprint
@@ -319,9 +315,7 @@ fn load_elf64(
         if phdr_off + phentsize > image.len() {
             return Err(HvError::NotSupported);
         }
-        let phdr: &Elf64Phdr = unsafe {
-            &*(image[phdr_off..].as_ptr() as *const Elf64Phdr)
-        };
+        let phdr: &Elf64Phdr = unsafe { &*(image[phdr_off..].as_ptr() as *const Elf64Phdr) };
 
         if { phdr.p_type } != PT_LOAD {
             continue;
@@ -366,10 +360,7 @@ fn load_elf64(
     }
 
     if footprint > ram_size {
-        log::error!(
-            "loader: ELF footprint {} B > ram {} B",
-            footprint, ram_size
-        );
+        log::error!("loader: ELF footprint {} B > ram {} B", footprint, ram_size);
         return Err(HvError::NoMemory);
     }
 
@@ -391,9 +382,7 @@ fn load_elf64(
         if phdr_off + phentsize > image.len() {
             return Err(HvError::NotSupported);
         }
-        let phdr: &Elf64Phdr = unsafe {
-            &*(image[phdr_off..].as_ptr() as *const Elf64Phdr)
-        };
+        let phdr: &Elf64Phdr = unsafe { &*(image[phdr_off..].as_ptr() as *const Elf64Phdr) };
 
         if { phdr.p_type } != PT_LOAD {
             continue;
@@ -413,11 +402,7 @@ fn load_elf64(
         // Copy file bytes.
         if file_size > 0 {
             unsafe {
-                core::ptr::copy_nonoverlapping(
-                    image[file_offset..].as_ptr(),
-                    dst,
-                    file_size,
-                );
+                core::ptr::copy_nonoverlapping(image[file_offset..].as_ptr(), dst, file_size);
             }
         }
 
@@ -430,7 +415,9 @@ fn load_elf64(
 
         log::debug!(
             "loader: LOAD vaddr={:#x} file={}B mem={}B",
-            vaddr, file_size, mem_size
+            vaddr,
+            file_size,
+            mem_size
         );
     }
 
@@ -484,7 +471,7 @@ fn apply_relocations(image: &[u8], ram_base: PhysAddr, footprint: usize) {
         if s + 64 > image.len() {
             continue;
         }
-let shdr = unsafe { &*(image[s..].as_ptr() as *const Elf64Shdr) };
+        let shdr = unsafe { &*(image[s..].as_ptr() as *const Elf64Shdr) };
         // Skip relocation sections whose target is not an allocated,
         // writable/read-only DATA section (text relocations are already
         // resolved and position-independent; debug relocations are not in
@@ -495,9 +482,8 @@ let shdr = unsafe { &*(image[s..].as_ptr() as *const Elf64Shdr) };
         }
         let info = info_idx * shentsize;
         let target = unsafe { &*(image[shoff + info..].as_ptr() as *const Elf64Shdr) };
-        if ({ target.sh_flags } & SHF_ALLOC) == 0
-            || { target.sh_addr } == 0
-            || { target.sh_addr } >= footprint as u64
+        if ({ target.sh_flags } & SHF_ALLOC) == 0 || { target.sh_addr } == 0 || { target.sh_addr }
+            >= footprint as u64
         {
             continue;
         }

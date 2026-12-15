@@ -396,8 +396,8 @@ impl log::Log for GeniLogger {
     fn log(&self, record: &Record) {
         let level_str = match record.level() {
             Level::Error => "ERROR",
-            Level::Warn  => "WARN ",
-            Level::Info  => "INFO ",
+            Level::Warn => "WARN ",
+            Level::Info => "INFO ",
             Level::Debug => "DEBUG",
             Level::Trace => "TRACE",
         };

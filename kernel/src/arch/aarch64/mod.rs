@@ -1,5 +1,5 @@
-pub mod boot;
 pub mod acpi;
+pub mod boot;
 pub mod cache;
 pub mod efi;
 pub mod exception;

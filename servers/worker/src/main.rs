@@ -8,8 +8,7 @@
 #![no_main]
 
 use tanix_libsys::abi::{
-    BootInfo, Message, M_ANY, M_DEV_WRITE, M_DEV_WRITE_REPLY, M_PM_EXIT,
-    M_PM_EXIT_REPLY,
+    BootInfo, Message, M_ANY, M_DEV_WRITE, M_DEV_WRITE_REPLY, M_PM_EXIT, M_PM_EXIT_REPLY,
 };
 use tanix_libsys::{fmt::StrBuf, sys};
 

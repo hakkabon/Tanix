@@ -77,7 +77,15 @@ pub fn glyph(c: u8) -> Option<&'static [u8; GLYPH_H]> {
 /// Draw one glyph into a BGRA8888 buffer.  `x`/`y` are the top-left corner
 /// of the glyph's cell; `scale` multiplies each font pixel.  Returns the
 /// horizontal advance (0 for unknown characters, so callers can skip).
-pub fn draw_char(fb: &mut [u8], stride: usize, x: i32, y: i32, scale: u32, rgb: (u8, u8, u8), c: u8) -> usize {
+pub fn draw_char(
+    fb: &mut [u8],
+    stride: usize,
+    x: i32,
+    y: i32,
+    scale: u32,
+    rgb: (u8, u8, u8),
+    c: u8,
+) -> usize {
     let Some(g) = glyph(c) else {
         return 0;
     };
@@ -111,11 +119,23 @@ pub fn draw_char(fb: &mut [u8], stride: usize, x: i32, y: i32, scale: u32, rgb: 
 }
 
 /// Draw a string into a BGRA8888 buffer; returns the total advance.
-pub fn draw_str(fb: &mut [u8], stride: usize, x: i32, y: i32, scale: u32, rgb: (u8, u8, u8), s: &str) -> usize {
+pub fn draw_str(
+    fb: &mut [u8],
+    stride: usize,
+    x: i32,
+    y: i32,
+    scale: u32,
+    rgb: (u8, u8, u8),
+    s: &str,
+) -> usize {
     let mut adv = 0usize;
     for &c in s.as_bytes() {
         let a = draw_char(fb, stride, x + adv as i32, y, scale, rgb, c);
-        adv += if a == 0 { GLYPH_ADV * scale as usize } else { a };
+        adv += if a == 0 {
+            GLYPH_ADV * scale as usize
+        } else {
+            a
+        };
     }
     adv
 }

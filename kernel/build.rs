@@ -30,8 +30,7 @@ fn main() {
     // Phase 16: the sbsa-ref build embeds server binaries linked for the
     // sbsa RAM window (built with TANIX_LINK_SHIFT into a separate target
     // dir, e.g. target-sbsa); TANIX_SERVER_TARGET_DIR points there.
-    let server_dir =
-        std::env::var("TANIX_SERVER_TARGET_DIR").unwrap_or_else(|_| "target".into());
+    let server_dir = std::env::var("TANIX_SERVER_TARGET_DIR").unwrap_or_else(|_| "target".into());
     println!("cargo:rerun-if-env-changed=TANIX_SERVER_TARGET_DIR");
     println!("cargo:rerun-if-env-changed=PROFILE");
     let stub_path = format!(
@@ -55,9 +54,8 @@ fn main() {
     // mem, dev, worker, display, ui-demo, hog, wm, counter, clock, ramfs,
     // shell, net, ping, pong, sec).
     for name in [
-        "init", "pm", "mem", "dev", "worker", "display", "ui-demo", "hog",
-        "wm", "counter", "clock", "ramfs", "shell", "net", "ping", "pong",
-        "sec", "fs", "can", "can-demo",
+        "init", "pm", "mem", "dev", "worker", "display", "ui-demo", "hog", "wm", "counter",
+        "clock", "ramfs", "shell", "net", "ping", "pong", "sec", "fs", "can", "can-demo",
     ] {
         let path = format!(
             "../../{}/aarch64-unknown-none/{}/tanix-{}",

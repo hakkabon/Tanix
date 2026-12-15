@@ -57,20 +57,13 @@ fn gicr_base() -> usize {
 #[inline]
 fn write_gicd(offset: usize, val: u32) {
     unsafe {
-        core::ptr::write_volatile(
-            (machine::machine().gic_dist_base + offset) as *mut u32,
-            val,
-        );
+        core::ptr::write_volatile((machine::machine().gic_dist_base + offset) as *mut u32, val);
     }
 }
 
 #[inline]
 fn read_gicd(offset: usize) -> u32 {
-    unsafe {
-        core::ptr::read_volatile(
-            (machine::machine().gic_dist_base + offset) as *const u32,
-        )
-    }
+    unsafe { core::ptr::read_volatile((machine::machine().gic_dist_base + offset) as *const u32) }
 }
 
 #[inline]

@@ -61,38 +61,50 @@ fn putc(b: u8) {
 
 fn puts(s: &str) {
     for &b in s.as_bytes() {
-        if b == b'\n' { putc(b'\r'); }
+        if b == b'\n' {
+            putc(b'\r');
+        }
         putc(b);
     }
 }
 
 fn put_u32_hex(v: u32) {
     let nybbles = [
-        (v >> 28) & 0xF, (v >> 24) & 0xF, (v >> 20) & 0xF, (v >> 16) & 0xF,
-        (v >> 12) & 0xF, (v >>  8) & 0xF, (v >>  4) & 0xF,  v        & 0xF,
+        (v >> 28) & 0xF,
+        (v >> 24) & 0xF,
+        (v >> 20) & 0xF,
+        (v >> 16) & 0xF,
+        (v >> 12) & 0xF,
+        (v >> 8) & 0xF,
+        (v >> 4) & 0xF,
+        v & 0xF,
     ];
     puts("0x");
     for n in nybbles {
-        putc(if n < 10 { b'0' + n as u8 } else { b'a' + (n - 10) as u8 });
+        putc(if n < 10 {
+            b'0' + n as u8
+        } else {
+            b'a' + (n - 10) as u8
+        });
     }
 }
 
 // ── VirtIO shared-memory layout constants (mirror kernel virtio/mod.rs) ─────
 
-const VIRTQ_MAGIC: u32  = 0x5649_5254;
+const VIRTQ_MAGIC: u32 = 0x5649_5254;
 const QUEUE_SIZE: usize = 16;
-const BUF_SIZE:   usize = 256;
+const BUF_SIZE: usize = 256;
 const OFF_CONFIG: usize = 0x0000;
-const OFF_DESC:   usize = 0x0040;
-const OFF_AVAIL:  usize = OFF_DESC + QUEUE_SIZE * 16; // 0x0140
-const OFF_USED:   usize = 0x1000;
+const OFF_DESC: usize = 0x0040;
+const OFF_AVAIL: usize = OFF_DESC + QUEUE_SIZE * 16; // 0x0140
+const OFF_USED: usize = 0x1000;
 // Buffers are addressed via the descriptor's `addr` field; the guest never
 // needs OFF_BUFFERS.
 
 // ── Message opcodes ───────────────────────────────────────────────────────────
 
 const OP_PRINT: u8 = 0x01;
-const OP_ECHO:  u8 = 0x02;
+const OP_ECHO: u8 = 0x02;
 
 // ── Phase 13: VMM info block (kernel publishes into the shmem region) ────────
 
@@ -104,7 +116,7 @@ const VMM_INFO_MAGIC: u32 = 0x564D_4D49; // "IVMM"
 /// Guest -> VMM service function ids (mirror `tanix_hvc` in the kernel).
 const TANIX_MSGQ_SEND: u64 = 0x8600_0003;
 const TANIX_MSGQ_RECV: u64 = 0x8600_0004;
-const TANIX_HVC_ERR:   u64 = u64::MAX;
+const TANIX_HVC_ERR: u64 = u64::MAX;
 
 unsafe fn vmm_info_ready(base: *mut u8) -> bool {
     let magic = core::ptr::read_volatile(base.add(VMM_INFO_OFF) as *const u32);
@@ -177,9 +189,7 @@ pub extern "C" fn _start() -> ! {
     // Wait for the kernel to write VIRTQ_MAGIC into the config block.
     // (In the current flow this is written before we are launched.)
     loop {
-        let magic = unsafe {
-            core::ptr::read_volatile(base.add(OFF_CONFIG) as *const u32)
-        };
+        let magic = unsafe { core::ptr::read_volatile(base.add(OFF_CONFIG) as *const u32) };
         if magic == VIRTQ_MAGIC {
             break;
         }
@@ -188,9 +198,9 @@ pub extern "C" fn _start() -> ! {
     puts("[Zephyr-stub] VirtQueue config found\n");
 
     let mut last_avail: u16 = 0;
-    let mut last_used:  u16 = 0;
-    let mut rounds:     u32 = 0;
-    const MAX_ROUNDS:   u32 = 16;
+    let mut last_used: u16 = 0;
+    let mut rounds: u32 = 0;
+    const MAX_ROUNDS: u32 = 16;
 
     loop {
         // Process every avail-ring entry the kernel has posted since we
@@ -203,23 +213,20 @@ pub extern "C" fn _start() -> ! {
                     break;
                 }
 
-                let slot      = last_avail as usize % QUEUE_SIZE;
-                let desc_idx  = vq_avail_ring(base, slot);
-                last_avail    = last_avail.wrapping_add(1);
+                let slot = last_avail as usize % QUEUE_SIZE;
+                let desc_idx = vq_avail_ring(base, slot);
+                last_avail = last_avail.wrapping_add(1);
 
                 // Read the descriptor → buffer location.
                 let buf_addr = vq_desc_addr(base, desc_idx as usize);
-                let buf      = buf_addr as *mut u8;
+                let buf = buf_addr as *mut u8;
 
                 let opcode = core::ptr::read_volatile(buf);
 
                 if opcode == OP_PRINT {
-                    let payload_len =
-                        core::ptr::read_volatile(buf.add(3)) as usize;
-                    let payload = core::slice::from_raw_parts(
-                        buf.add(4),
-                        payload_len.min(BUF_SIZE - 4),
-                    );
+                    let payload_len = core::ptr::read_volatile(buf.add(3)) as usize;
+                    let payload =
+                        core::slice::from_raw_parts(buf.add(4), payload_len.min(BUF_SIZE - 4));
 
                     puts("[Zephyr-stub] Print: ");
                     for &b in payload {
@@ -229,7 +236,7 @@ pub extern "C" fn _start() -> ! {
 
                     // Write an Echo reply into the same buffer (opcode,
                     // reserved, length=4, u32 LE printed-byte count).
-                    core::ptr::write_volatile(buf,       OP_ECHO);
+                    core::ptr::write_volatile(buf, OP_ECHO);
                     core::ptr::write_volatile(buf.add(1), 0u8);
                     core::ptr::write_volatile(buf.add(2), 0u8);
                     core::ptr::write_volatile(buf.add(3), 4u8);
@@ -290,85 +297,90 @@ pub extern "C" fn _start() -> ! {
         const DOORBELL_FLAG_MSG: u32 = 1;
 
         unsafe {
-        let info = base.add(VMM_INFO_OFF);
-        let mq_handle: u32 =
-            core::ptr::read_volatile(info.add(4) as *const u32);
-        let service_addr: u64 =
-            core::ptr::read_volatile(info.add(8) as *const u64);
-        let state_ptr = info.add(0x14) as *mut u32;
-        let flags_ptr = info.add(0x18) as *mut u32;
-        let service: unsafe extern "C" fn(u64, u64, u64, u64) -> u64 =
-            core::mem::transmute(service_addr);
+            let info = base.add(VMM_INFO_OFF);
+            let mq_handle: u32 = core::ptr::read_volatile(info.add(4) as *const u32);
+            let service_addr: u64 = core::ptr::read_volatile(info.add(8) as *const u64);
+            let state_ptr = info.add(0x14) as *mut u32;
+            let flags_ptr = info.add(0x18) as *mut u32;
+            let service: unsafe extern "C" fn(u64, u64, u64, u64) -> u64 =
+                core::mem::transmute(service_addr);
 
-        puts("[Zephyr-stub] Phase 14: doorbell message-queue\n");
+            puts("[Zephyr-stub] Phase 14: doorbell message-queue\n");
 
-        // Blocking receive: on an empty queue write WAITING, yield (the
-        // kernel resumes us after ringing the doorbell), then re-check.
-        // Returns the received size in `buf`.
-        let recv_or_block = |buf: &mut [u8; 96]| -> usize {
-            loop {
-                let r = service(TANIX_MSGQ_RECV, mq_handle as u64,
-                                buf.as_mut_ptr() as u64, 96);
-                if r != TANIX_HVC_ERR {
-                    return r as usize;
+            // Blocking receive: on an empty queue write WAITING, yield (the
+            // kernel resumes us after ringing the doorbell), then re-check.
+            // Returns the received size in `buf`.
+            let recv_or_block = |buf: &mut [u8; 96]| -> usize {
+                loop {
+                    let r = service(
+                        TANIX_MSGQ_RECV,
+                        mq_handle as u64,
+                        buf.as_mut_ptr() as u64,
+                        96,
+                    );
+                    if r != TANIX_HVC_ERR {
+                        return r as usize;
+                    }
+                    core::ptr::write_volatile(state_ptr, GUEST_WAITING);
+                    yield_fn(guest_ctx as usize);
+                    core::ptr::write_volatile(state_ptr, GUEST_RUNNING);
+                    if core::ptr::read_volatile(flags_ptr) & DOORBELL_FLAG_MSG != 0 {
+                        puts("[Zephyr-stub] woken by doorbell\n");
+                        core::ptr::write_volatile(flags_ptr, 0);
+                    }
                 }
-                core::ptr::write_volatile(state_ptr, GUEST_WAITING);
-                yield_fn(guest_ctx as usize);
-                core::ptr::write_volatile(state_ptr, GUEST_RUNNING);
-                if core::ptr::read_volatile(flags_ptr) & DOORBELL_FLAG_MSG != 0 {
-                    puts("[Zephyr-stub] woken by doorbell\n");
-                    core::ptr::write_volatile(flags_ptr, 0);
+            };
+
+            let mut buf = [0u8; 96];
+            let mut index = 0u32;
+            for _ in 0u32..3 {
+                let n = recv_or_block(&mut buf);
+
+                puts("[Zephyr-stub] msgq: received ");
+                for &b in &buf[..n.min(buf.len())] {
+                    putc(b);
                 }
+                puts("\n");
+
+                // Reply with the matching pong (index = receive order).
+                let reply: &[u8] = match index {
+                    0 => b"pong-0",
+                    1 => b"pong-1",
+                    _ => b"pong-2",
+                };
+                index += 1;
+                let _ = service(
+                    TANIX_MSGQ_SEND,
+                    mq_handle as u64,
+                    reply.as_ptr() as u64,
+                    reply.len() as u64,
+                );
             }
-        };
 
-        let mut buf = [0u8; 96];
-        let mut index = 0u32;
-        for _ in 0u32..3 {
+            // Hand the three pongs back — the kernel drains the queue before
+            // sending the finale message.
+            yield_fn(guest_ctx as usize);
+
+            // Finale: expect "done", acknowledge and park.  The kernel sends
+            // it with the doorbell ringing before resuming us, so this receive
+            // usually succeeds immediately.
             let n = recv_or_block(&mut buf);
-
             puts("[Zephyr-stub] msgq: received ");
             for &b in &buf[..n.min(buf.len())] {
                 putc(b);
             }
             puts("\n");
 
-            // Reply with the matching pong (index = receive order).
-            let reply: &[u8] = match index {
-                0 => b"pong-0",
-                1 => b"pong-1",
-                _ => b"pong-2",
-            };
-            index += 1;
-            let _ = service(TANIX_MSGQ_SEND, mq_handle as u64,
-                            reply.as_ptr() as u64, reply.len() as u64);
-        }
-
-        // Hand the three pongs back — the kernel drains the queue before
-        // sending the finale message.
-        yield_fn(guest_ctx as usize);
-
-        // Finale: expect "done", acknowledge and park.  The kernel sends
-        // it with the doorbell ringing before resuming us, so this receive
-        // usually succeeds immediately.
-        let n = recv_or_block(&mut buf);
-        puts("[Zephyr-stub] msgq: received ");
-        for &b in &buf[..n.min(buf.len())] {
-            putc(b);
-        }
-        puts("\n");
-
-        if n == 4 && buf[..4] == *b"done" {
-            puts("[Zephyr-stub] Phase 14 complete — parked\n");
-            let _ = service(TANIX_MSGQ_SEND, mq_handle as u64,
-                            b"ack".as_ptr() as u64, 3);
-            yield_fn(guest_ctx as usize);
-        } else {
-            puts("[Zephyr-stub] Phase 14: unexpected finale\n");
-        }
-        loop {
-            core::hint::spin_loop();
-        }
+            if n == 4 && buf[..4] == *b"done" {
+                puts("[Zephyr-stub] Phase 14 complete — parked\n");
+                let _ = service(TANIX_MSGQ_SEND, mq_handle as u64, b"ack".as_ptr() as u64, 3);
+                yield_fn(guest_ctx as usize);
+            } else {
+                puts("[Zephyr-stub] Phase 14: unexpected finale\n");
+            }
+            loop {
+                core::hint::spin_loop();
+            }
         }
     }
 
@@ -386,5 +398,7 @@ fn panic(info: &PanicInfo) -> ! {
         puts(loc.file());
     }
     puts("\n");
-    loop { core::hint::spin_loop(); }
+    loop {
+        core::hint::spin_loop();
+    }
 }

@@ -118,7 +118,10 @@ pub fn push_udp_frame(
         b[d..d + payload.len()].copy_from_slice(payload);
     }
     let udp_len = 8 + payload.len();
-    let sum = checksum_seed(&b[u..u + udp_len], pseudo_seed(&ctx.my_ip, &dst_ip, IPPROTO_UDP, udp_len as u16));
+    let sum = checksum_seed(
+        &b[u..u + udp_len],
+        pseudo_seed(&ctx.my_ip, &dst_ip, IPPROTO_UDP, udp_len as u16),
+    );
     put_u16(b, u + 6, sum);
     true
 }

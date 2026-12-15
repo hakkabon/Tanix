@@ -35,8 +35,9 @@ pub struct SecondaryStacks([u8; SECONDARY_STACK_SIZE * (MAX_CPUS - 1)]);
 /// The pointer is used by `secondary_entry` (assembly) before any Rust
 /// code runs on that CPU; Rust never accesses the bytes.
 #[no_mangle]
-pub static SECONDARY_STACKS: SyncUnsafeCell<SecondaryStacks> =
-    SyncUnsafeCell::new(SecondaryStacks([0u8; SECONDARY_STACK_SIZE * (MAX_CPUS - 1)]));
+pub static SECONDARY_STACKS: SyncUnsafeCell<SecondaryStacks> = SyncUnsafeCell::new(
+    SecondaryStacks([0u8; SECONDARY_STACK_SIZE * (MAX_CPUS - 1)]),
+);
 
 /// "No switch in flight" marker for [`PerCpu::switch_from`].
 pub const NO_SLOT: usize = usize::MAX;

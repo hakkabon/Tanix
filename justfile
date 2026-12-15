@@ -173,23 +173,32 @@ debug: kernel
 
 # ── Quality ───────────────────────────────────────────────────────────────────
 
+# Check formatting across the whole workspace (rustfmt, pinned toolchain)
+fmt-check:
+    cargo fmt --all -- --check
+
 # Run clippy on the kernel (all warnings are errors)
 lint:
-    cargo clippy --package {{KERNEL_PKG}} --target {{TARGET}} -- -D warnings
+    cargo clippy --locked --package {{KERNEL_PKG}} --target {{TARGET}} -- -D warnings
 
 # Run clippy on the whole workspace
 lint-all:
-    cargo clippy --target {{TARGET}} -- -D warnings
+    cargo clippy --locked --target {{TARGET}} -- -D warnings
 
 # Run host unit tests (pure no_std logic crates: CAN codec/state machine,
 # FAT16 parser, scheduler policy/invariants).  These do not need QEMU or
-# the kernel.
+# the kernel; the aarch64-only crates use inline asm and do not build for
+# the host, so this is an explicit host-testable subset.  `--locked`
+# makes a stale Cargo.lock a failure instead of a silent update.
 test:
-    cargo test --package tanix-can-core --package tanix-libfs --package tanix-sched-core
+    cargo test --locked --package tanix-can-core --package tanix-libfs --package tanix-sched-core
 
 # Type-check without producing artifacts
 check:
-    cargo check --package {{KERNEL_PKG}} --target {{TARGET}}
+    cargo check --locked --package {{KERNEL_PKG}} --target {{TARGET}}
+
+# Every gate the CI lint job runs, in order (same commands, same flags).
+ci: fmt-check check lint-all test
 
 # ── Housekeeping ──────────────────────────────────────────────────────────────
 

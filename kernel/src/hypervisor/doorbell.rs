@@ -23,7 +23,7 @@
 //! (`backend::GuestRanges`, snapshotted at vCPU entry) — a guest cannot
 //! point a service call at kernel data or device MMIO.
 
-use super::{Hypervisor, HvError, MsgqHandle, MSGQ_MAX_MSG_SIZE};
+use super::{HvError, Hypervisor, MsgqHandle, MSGQ_MAX_MSG_SIZE};
 use crate::sync::SyncUnsafeCell;
 
 // ── Doorbell table ────────────────────────────────────────────────────────────
@@ -78,7 +78,9 @@ impl DoorbellTable {
         });
         log::debug!(
             "doorbell: registered handle={:?} vm={} irq={}",
-            handle, owner_vm, irq
+            handle,
+            owner_vm,
+            irq
         );
         Some(handle)
     }
@@ -89,7 +91,11 @@ impl DoorbellTable {
         enable_mask: u64,
         ack_mask: u64,
     ) -> Result<(), HvError> {
-        let e = self.entries.iter_mut().flatten().find(|e| e.handle == handle)
+        let e = self
+            .entries
+            .iter_mut()
+            .flatten()
+            .find(|e| e.handle == handle)
             .ok_or(HvError::InvalidHandle)?;
         e.enable_mask = enable_mask;
         e.ack_mask = ack_mask;
@@ -107,8 +113,7 @@ impl DoorbellTable {
 /// Doorbell registrations.  Touched from the boot path, the guest HVC
 /// service path and the SGI handler — all serialized on the single vCPU
 /// CPU that hosts tenants.
-static DOORBELL_TABLE: SyncUnsafeCell<DoorbellTable> =
-    SyncUnsafeCell::new(DoorbellTable::new());
+static DOORBELL_TABLE: SyncUnsafeCell<DoorbellTable> = SyncUnsafeCell::new(DoorbellTable::new());
 
 /// Register a new doorbell.  Returns the handle.
 pub fn register(owner_vm: u32, irq: u32) -> Option<super::DoorbellHandle> {
@@ -126,8 +131,7 @@ pub fn set_mask(
 
 /// Ring a doorbell through the active hypervisor backend.
 pub fn send(handle: super::DoorbellHandle, hv: &mut dyn Hypervisor) -> Result<(), HvError> {
-    let _entry = unsafe { (*DOORBELL_TABLE.get()).find(handle) }
-        .ok_or(HvError::InvalidHandle)?;
+    let _entry = unsafe { (*DOORBELL_TABLE.get()).find(handle) }.ok_or(HvError::InvalidHandle)?;
     hv.doorbell_send(handle)
 }
 
@@ -139,13 +143,20 @@ pub fn send(handle: super::DoorbellHandle, hv: &mut dyn Hypervisor) -> Result<()
 pub fn ring_sgi(handle: super::DoorbellHandle) -> Result<(), HvError> {
     unsafe {
         let table = &mut *DOORBELL_TABLE.get();
-        let e = table.entries.iter_mut().flatten().find(|e| e.handle == handle)
+        let e = table
+            .entries
+            .iter_mut()
+            .flatten()
+            .find(|e| e.handle == handle)
             .ok_or(HvError::InvalidHandle)?;
         e.rings += 1;
         crate::arch::aarch64::gic::send_sgi(0, e.irq);
         log::debug!(
             "doorbell: rang {:?} (SGI {} rings={} deliveries={})",
-            handle, e.irq, e.rings, e.deliveries
+            handle,
+            e.irq,
+            e.rings,
+            e.deliveries
         );
     }
     Ok(())
@@ -165,7 +176,9 @@ pub fn note_delivery(intid: u32) {
         e.deliveries += 1;
         log::debug!(
             "doorbell: SGI {} delivered ({:?} deliveries={})",
-            intid, e.handle, e.deliveries
+            intid,
+            e.handle,
+            e.deliveries
         );
     }
 }
@@ -173,8 +186,7 @@ pub fn note_delivery(intid: u32) {
 /// (rings, deliveries) observed for a doorbell — the demo logs this to
 /// show real GIC delivery vs. coalesced rings.
 pub fn stats(handle: super::DoorbellHandle) -> Result<(u64, u64), HvError> {
-    let e = unsafe { (*DOORBELL_TABLE.get()).find(handle) }
-        .ok_or(HvError::InvalidHandle)?;
+    let e = unsafe { (*DOORBELL_TABLE.get()).find(handle) }.ok_or(HvError::InvalidHandle)?;
     Ok((e.rings, e.deliveries))
 }
 // ── Guest → VMM service ABI ───────────────────────────────────────────────────
@@ -299,7 +311,13 @@ pub fn handle_hvc(
         }
 
         _ => {
-            log::warn!("HVC unknown func={:#x} args={:#x} {:#x} {:#x}", func, args[1], args[2], args[3]);
+            log::warn!(
+                "HVC unknown func={:#x} args={:#x} {:#x} {:#x}",
+                func,
+                args[1],
+                args[2],
+                args[3]
+            );
             tanix_hvc::ERR
         }
     }

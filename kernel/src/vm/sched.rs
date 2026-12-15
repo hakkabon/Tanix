@@ -72,7 +72,12 @@ pub struct Tenant {
 }
 
 impl Tenant {
-    pub fn new(name: &str, handle: VmHandle, shmem_phys: PhysAddr, transport: VirtioTransport) -> Self {
+    pub fn new(
+        name: &str,
+        handle: VmHandle,
+        shmem_phys: PhysAddr,
+        transport: VirtioTransport,
+    ) -> Self {
         let mut name_buf = [0u8; 16];
         let n = name.len().min(15);
         name_buf[..n].copy_from_slice(&name.as_bytes()[..n]);
@@ -97,11 +102,7 @@ impl Tenant {
 
 /// Read the tenant's published state word from its shmem info block.
 pub fn tenant_state(shmem_phys: usize) -> u32 {
-    unsafe {
-        core::ptr::read_volatile(
-            (shmem_phys + VMM_INFO_OFF + GUEST_STATE_OFF) as *const u32,
-        )
-    }
+    unsafe { core::ptr::read_volatile((shmem_phys + VMM_INFO_OFF + GUEST_STATE_OFF) as *const u32) }
 }
 
 /// Write a state word into a tenant's shmem info block (kernel side).
@@ -198,10 +199,7 @@ pub unsafe fn run(
         let base = (t.shmem_phys as usize + VMM_INFO_OFF) as *mut u32;
         core::ptr::write_volatile(base, VMM_INFO_MAGIC);
         core::ptr::write_volatile(base.add(TENANT_ID_OFF / 4), i as u32);
-        core::ptr::write_volatile(
-            base.add(GUEST_STATE_OFF / 4),
-            GUEST_RUNNING,
-        );
+        core::ptr::write_volatile(base.add(GUEST_STATE_OFF / 4), GUEST_RUNNING);
     }
     core::sync::atomic::fence(core::sync::atomic::Ordering::Release);
 

@@ -10,8 +10,7 @@
 #![no_main]
 
 use tanix_libsys::abi::{
-    BootInfo, Message, M_ANY, M_MEM_ALLOC, M_MEM_ALLOC_REPLY, M_MEM_FREE,
-    M_MEM_FREE_REPLY,
+    BootInfo, Message, M_ANY, M_MEM_ALLOC, M_MEM_ALLOC_REPLY, M_MEM_FREE, M_MEM_FREE_REPLY,
 };
 use tanix_libsys::sys;
 

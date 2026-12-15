@@ -118,16 +118,13 @@ const ATTEST_REGION_MAX: u64 = 16 * 1024 * 1024;
 
 /// Context slots for the NS kernel (see `monitor_entry.s` layout).
 #[no_mangle]
-pub static __ns_ctx: SyncUnsafeCell<[[u64; 34]; 8]> =
-    SyncUnsafeCell::new([[0; 34]; 8]);
+pub static __ns_ctx: SyncUnsafeCell<[[u64; 34]; 8]> = SyncUnsafeCell::new([[0; 34]; 8]);
 /// Context slots for the secure payload.
 #[no_mangle]
-pub static __sec_ctx: SyncUnsafeCell<[[u64; 34]; 8]> =
-    SyncUnsafeCell::new([[0; 34]; 8]);
+pub static __sec_ctx: SyncUnsafeCell<[[u64; 34]; 8]> = SyncUnsafeCell::new([[0; 34]; 8]);
 /// Per-CPU PSCI command slots: { magic, entry }.
 #[no_mangle]
-pub static __psci_cmd_slots: SyncUnsafeCell<[[u64; 2]; 8]> =
-    SyncUnsafeCell::new([[0; 2]; 8]);
+pub static __psci_cmd_slots: SyncUnsafeCell<[[u64; 2]; 8]> = SyncUnsafeCell::new([[0; 2]; 8]);
 /// EL3 fault record (ESR_EL3, ELR_EL3) written by `el3_error`.
 #[no_mangle]
 pub static __el3_fault: SyncUnsafeCell<[u64; 2]> = SyncUnsafeCell::new([0; 2]);
@@ -135,8 +132,7 @@ pub static __el3_fault: SyncUnsafeCell<[u64; 2]> = SyncUnsafeCell::new([0; 2]);
 /// return — the secure world runs with the EL1 MMU off and its own
 /// vector table: [0] SCTLR_EL1, [2] VBAR_EL1.
 #[no_mangle]
-pub static __el3_saved_sctlr_el1: SyncUnsafeCell<[u64; 3]> =
-    SyncUnsafeCell::new([0; 3]);
+pub static __el3_saved_sctlr_el1: SyncUnsafeCell<[u64; 3]> = SyncUnsafeCell::new([0; 3]);
 
 /// Runtime base of the secure payload blob (secure RAM on sbsa-ref, its
 /// link address on virt).  Written by the monitor at boot — BEFORE the
@@ -226,7 +222,11 @@ fn el3_hex(v: u64) {
     buf[1] = b'x';
     for i in 0..16 {
         let nib = ((v >> (60 - i * 4)) & 0xF) as u8;
-        buf[2 + i] = if nib < 10 { b'0' + nib } else { b'a' + nib - 10 };
+        buf[2 + i] = if nib < 10 {
+            b'0' + nib
+        } else {
+            b'a' + nib - 10
+        };
     }
     el3_puts(core::str::from_utf8(&buf).unwrap());
 }
@@ -319,7 +319,9 @@ pub extern "C" fn monitor_el3_init(dtb: u64, is_secondary: u64, el1_entry: u64) 
     // 2. Generic-timer frequency: QEMU sets CNTFRQ on both machines; on
     //    real silicon the firmware must.  Write a sane default if zero.
     let cntfrq: u64;
-    unsafe { core::arch::asm!("mrs {v}, CNTFRQ_EL0", v = out(reg) cntfrq, options(nomem, nostack)) };
+    unsafe {
+        core::arch::asm!("mrs {v}, CNTFRQ_EL0", v = out(reg) cntfrq, options(nomem, nostack))
+    };
     if cntfrq == 0 {
         unsafe {
             core::arch::asm!(
@@ -352,7 +354,7 @@ pub extern "C" fn monitor_el3_init(dtb: u64, is_secondary: u64, el1_entry: u64) 
     unsafe {
         core::ptr::write_volatile(
             (m.gic_dist_base + 0x000) as *mut u32, // GICD_CTLR
-            0b1_1111u32,                            // all four enable bits + ARE
+            0b1_1111u32,                           // all four enable bits + ARE
         );
         let gicr = m.gic_redist_base + cpu * m.gic_redist_stride;
         let waker = core::ptr::read_volatile((gicr + 0x014) as *const u32); // GICR_WAKER
@@ -380,7 +382,11 @@ pub extern "C" fn monitor_el3_init(dtb: u64, is_secondary: u64, el1_entry: u64) 
         let src = sym_addr(core::ptr::addr_of!(sec_payload_start));
         let end = sym_addr(core::ptr::addr_of!(sec_payload_end));
         let len = end - src;
-        let target = if m.secure_ram_base != 0 { m.secure_ram_base } else { src };
+        let target = if m.secure_ram_base != 0 {
+            m.secure_ram_base
+        } else {
+            src
+        };
         unsafe {
             for i in (0..len).step_by(8) {
                 let v = core::ptr::read_volatile((src + i) as *const u64);
@@ -456,7 +462,7 @@ pub extern "C" fn monitor_el3_init(dtb: u64, is_secondary: u64, el1_entry: u64) 
                 "msr SPSR_EL3, {spsr3}", // EL2h, DAIF masked
                 "isb",
                 "eret",
-"1:",
+            "1:",
                 "mov x10, #1",
                 "lsl x10, x10, #31",
                 "msr HCR_EL2, x10",    // RW=1: force AArch64 at EL1
@@ -529,7 +535,9 @@ fn splitmix64(mut x: u64) -> u64 {
 /// (never exposed to the NS world as a readable monotonic either).
 fn el3_entropy() -> u64 {
     let cntpct: u64;
-    unsafe { core::arch::asm!("mrs {v}, CNTPCT_EL0", v = out(reg) cntpct, options(nomem, nostack)) };
+    unsafe {
+        core::arch::asm!("mrs {v}, CNTPCT_EL0", v = out(reg) cntpct, options(nomem, nostack))
+    };
     cntpct
 }
 
@@ -541,13 +549,25 @@ fn xtea_enc_block(key: &[u32; 4], block: &mut [u8; 8]) {
     let mut v1 = u32::from_le_bytes([block[4], block[5], block[6], block[7]]);
     let mut sum: u32 = 0;
     for _ in 0..32 {
-        v0 = v0.wrapping_add((((v1 << 4) ^ (v1 >> 5)).wrapping_add(v1)) ^ (sum.wrapping_add(key[(sum & 3) as usize])));
+        v0 = v0.wrapping_add(
+            (((v1 << 4) ^ (v1 >> 5)).wrapping_add(v1))
+                ^ (sum.wrapping_add(key[(sum & 3) as usize])),
+        );
         sum = sum.wrapping_add(0x9E37_79B9);
-        v1 = v1.wrapping_add((((v0 << 4) ^ (v0 >> 5)).wrapping_add(v0)) ^ (sum.wrapping_add(key[((sum >> 11) & 3) as usize])));
+        v1 = v1.wrapping_add(
+            (((v0 << 4) ^ (v0 >> 5)).wrapping_add(v0))
+                ^ (sum.wrapping_add(key[((sum >> 11) & 3) as usize])),
+        );
     }
     block.copy_from_slice(&[
-        v0 as u8, (v0 >> 8) as u8, (v0 >> 16) as u8, (v0 >> 24) as u8,
-        v1 as u8, (v1 >> 8) as u8, (v1 >> 16) as u8, (v1 >> 24) as u8,
+        v0 as u8,
+        (v0 >> 8) as u8,
+        (v0 >> 16) as u8,
+        (v0 >> 24) as u8,
+        v1 as u8,
+        (v1 >> 8) as u8,
+        (v1 >> 16) as u8,
+        (v1 >> 24) as u8,
     ]);
 }
 
@@ -607,9 +627,7 @@ fn sec_svc_storage_put(name_ptr: u64, data_ptr: u64, len: u64) -> u64 {
     let mut free: Option<usize> = None;
     for i in 0..STORE_SLOTS {
         let slot = store + i * STORE_SLOT_SIZE;
-        let magic = unsafe {
-            core::ptr::read_volatile(slot as *const u64)
-        };
+        let magic = unsafe { core::ptr::read_volatile(slot as *const u64) };
         if magic == STORE_MAGIC {
             let n = unsafe { core::ptr::read_volatile((slot + 8) as *const u64) };
             if n == name {
@@ -718,7 +736,9 @@ fn keybox_cipher(id: u64, buf: *mut u8, len: u64, encrypt: bool) -> u64 {
     if len as usize > SEAL_MAX {
         return !0;
     }
-    let Some(slot) = keybox_slot(id) else { return !0 };
+    let Some(slot) = keybox_slot(id) else {
+        return !0;
+    };
     let k0 = unsafe { core::ptr::read_volatile((slot as usize + 8) as *const u64) };
     let k1 = unsafe { core::ptr::read_volatile((slot as usize + 16) as *const u64) };
     let mut ctr = unsafe { core::ptr::read_volatile((slot as usize + 24) as *const u64) };
@@ -763,10 +783,17 @@ fn secure_attest(base: u64, size: u64, nonce: u64, out_ptr: u64, cap: u64) -> u6
 /// Handle an SMC64 from the NS kernel: PSCI + Tanix secure services.
 /// Returns the value to hand back in x0.
 #[no_mangle]
-pub extern "C" fn monitor_smc_dispatch(fn_id: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> u64 {
+pub extern "C" fn monitor_smc_dispatch(
+    fn_id: u64,
+    a1: u64,
+    a2: u64,
+    a3: u64,
+    a4: u64,
+    a5: u64,
+) -> u64 {
     match fn_id {
-        SMCCC_VERSION => 0x0001_0001, // SMCCC 1.1
-        PSCI_VERSION => 0x0001_0001,  // PSCI 1.1
+        SMCCC_VERSION => 0x0001_0001,       // SMCCC 1.1
+        PSCI_VERSION => 0x0001_0001,        // PSCI 1.1
         PSCI_CPU_OFF => PSCI_NOT_SUPPORTED, // handled directly by the vectors
         PSCI_CPU_ON => psci_cpu_on(a1, a2, a3),
         PSCI_FEATURES => 0,
@@ -831,11 +858,14 @@ pub extern "C" fn monitor_prepare_switch(iters: u64, round: u64) -> u64 {
 /// also arms its own 50 ms tick on entry.
 fn secure_tick_arm_ms(ms: u64) -> u64 {
     let cntfrq: u64;
-    unsafe { core::arch::asm!("mrs {v}, CNTFRQ_EL0", v = out(reg) cntfrq, options(nomem, nostack)) };
+    unsafe {
+        core::arch::asm!("mrs {v}, CNTFRQ_EL0", v = out(reg) cntfrq, options(nomem, nostack))
+    };
     let tval = cntfrq.wrapping_mul(ms) / 1000;
     unsafe {
         core::arch::asm!("msr S3_1_C14_C2_1, {v}", v = in(reg) tval, options(nomem, nostack)); // CNTPS_TVAL_EL1
-        core::arch::asm!("msr S3_1_C14_C2_3, {v}", v = in(reg) 1u64, options(nomem, nostack)); // CNTPS_CTL_EL1
+        core::arch::asm!("msr S3_1_C14_C2_3, {v}", v = in(reg) 1u64, options(nomem, nostack));
+        // CNTPS_CTL_EL1
     }
     0
 }
@@ -979,7 +1009,12 @@ pub fn keybox_gen(key_id: u64) -> i64 {
 /// # Safety
 /// `buf` must be `buf.len()` readable+writable bytes.
 pub unsafe fn keybox_seal(key_id: u64, buf: &mut [u8]) -> i64 {
-    smc(SEC_KEYBOX_SEAL, key_id, buf.as_mut_ptr() as u64, buf.len() as u64) as i64
+    smc(
+        SEC_KEYBOX_SEAL,
+        key_id,
+        buf.as_mut_ptr() as u64,
+        buf.len() as u64,
+    ) as i64
 }
 
 /// `keybox`: inverse of `keybox_seal`.
@@ -987,7 +1022,12 @@ pub unsafe fn keybox_seal(key_id: u64, buf: &mut [u8]) -> i64 {
 /// # Safety
 /// Same as `keybox_seal`.
 pub unsafe fn keybox_unseal(key_id: u64, buf: &mut [u8]) -> i64 {
-    smc(SEC_KEYBOX_UNSEAL, key_id, buf.as_mut_ptr() as u64, buf.len() as u64) as i64
+    smc(
+        SEC_KEYBOX_UNSEAL,
+        key_id,
+        buf.as_mut_ptr() as u64,
+        buf.len() as u64,
+    ) as i64
 }
 
 /// `attest`: EL3 quote for the image `[base, base+size)` bound to `nonce`.

@@ -30,12 +30,12 @@ fn uart0_base() -> usize {
     machine::machine().uart_base
 }
 
-const DR: usize = 0;     // Data Register
-const FR: usize = 0x18;  // Flag Register
+const DR: usize = 0; // Data Register
+const FR: usize = 0x18; // Flag Register
 const IBRD: usize = 0x24; // Integer Baud Rate Divisor
 const FBRD: usize = 0x28; // Fractional Baud Rate Divisor
 const LCR_H: usize = 0x2C; // Line Control Register
-const CR: usize = 0x30;   // Control Register
+const CR: usize = 0x30; // Control Register
 
 /// Absolute address of a PL011 register on the current machine.
 #[inline]
@@ -49,11 +49,11 @@ const FR_BUSY: u32 = 1 << 3; // UART busy
 
 // CR bits
 const CR_UARTEN: u32 = 1 << 0; // UART enable
-const CR_TXE: u32 = 1 << 8;    // TX enable
-const CR_RXE: u32 = 1 << 9;    // RX enable
+const CR_TXE: u32 = 1 << 8; // TX enable
+const CR_RXE: u32 = 1 << 9; // RX enable
 
 // LCR_H bits
-const LCR_H_FEN: u32 = 1 << 4;      // FIFO enable
+const LCR_H_FEN: u32 = 1 << 4; // FIFO enable
 const LCR_H_WLEN_8: u32 = 0b11 << 5; // 8-bit word length
 
 #[inline]
@@ -285,8 +285,8 @@ impl log::Log for UartLogger {
     fn log(&self, record: &Record) {
         let level_str = match record.level() {
             Level::Error => "ERROR",
-            Level::Warn  => "WARN ",
-            Level::Info  => "INFO ",
+            Level::Warn => "WARN ",
+            Level::Info => "INFO ",
             Level::Debug => "DEBUG",
             Level::Trace => "TRACE",
         };

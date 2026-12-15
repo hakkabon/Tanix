@@ -10,11 +10,8 @@
 //!   guest.  The guest replies by writing to the used ring and firing its own
 //!   SGI back.
 
-use super::{
-    VirtqueueConfig, Virtqueue, BUF_SIZE, OFF_CONFIG, VIRTQ_MAGIC,
-    QUEUE_SIZE,
-};
 use super::channel::{Msg, Opcode};
+use super::{Virtqueue, VirtqueueConfig, BUF_SIZE, OFF_CONFIG, QUEUE_SIZE, VIRTQ_MAGIC};
 use crate::hypervisor::{DoorbellHandle, Hypervisor};
 use crate::mem::PhysAddr;
 
@@ -45,13 +42,13 @@ impl VirtioTransport {
         // Write the configuration block.
         let cfg = &mut *(base.add(OFF_CONFIG) as *mut VirtqueueConfig);
         cfg.queue_size = QUEUE_SIZE as u32;
-        cfg.desc_phys  = (shmem_phys + super::OFF_DESC)    as u64;
-        cfg.avail_phys = (shmem_phys + super::OFF_AVAIL)   as u64;
-        cfg.used_phys  = (shmem_phys + super::OFF_USED)    as u64;
-        cfg.buf_phys   = (shmem_phys + super::OFF_BUFFERS) as u64;
-        cfg.buf_size   = BUF_SIZE as u32;
-        cfg.tx_slots   = QUEUE_SIZE as u32;
-        cfg._pad       = [0u8; 16];
+        cfg.desc_phys = (shmem_phys + super::OFF_DESC) as u64;
+        cfg.avail_phys = (shmem_phys + super::OFF_AVAIL) as u64;
+        cfg.used_phys = (shmem_phys + super::OFF_USED) as u64;
+        cfg.buf_phys = (shmem_phys + super::OFF_BUFFERS) as u64;
+        cfg.buf_size = BUF_SIZE as u32;
+        cfg.tx_slots = QUEUE_SIZE as u32;
+        cfg._pad = [0u8; 16];
 
         // Memory barrier before writing magic — guest checks magic last.
         core::sync::atomic::fence(core::sync::atomic::Ordering::Release);
@@ -60,7 +57,9 @@ impl VirtioTransport {
         log::info!(
             "virtio: queue initialised at {:#x} (desc={:#x} avail={:#x} used={:#x})",
             shmem_phys,
-            cfg.desc_phys, cfg.avail_phys, cfg.used_phys
+            cfg.desc_phys,
+            cfg.avail_phys,
+            cfg.used_phys
         );
 
         VirtioTransport {
@@ -74,11 +73,7 @@ impl VirtioTransport {
     /// Send a `Print` message to the guest.
     ///
     /// Returns the descriptor index used, so `poll_replies` can match it.
-    pub unsafe fn send_print(
-        &mut self,
-        text: &[u8],
-        hv: &mut dyn Hypervisor,
-    ) -> u16 {
+    pub unsafe fn send_print(&mut self, text: &[u8], hv: &mut dyn Hypervisor) -> u16 {
         let desc_idx = self.tx_desc;
         self.tx_desc = (self.tx_desc + 1) % QUEUE_SIZE as u16;
 
@@ -94,7 +89,8 @@ impl VirtioTransport {
 
         log::debug!(
             "virtio: PRINT sent desc={} len={} text='{}'",
-            desc_idx, len,
+            desc_idx,
+            len,
             core::str::from_utf8(&text[..text.len().min(32)]).unwrap_or("?")
         );
 
@@ -129,22 +125,20 @@ impl VirtioTransport {
     /// Busy-wait until at least one reply arrives (or `timeout_ms` elapses).
     ///
     /// Returns `true` if a reply arrived within the timeout.
-    pub unsafe fn wait_reply(
-        &mut self,
-        timeout_ms: u64,
-        hv: &mut dyn Hypervisor,
-    ) -> bool {
+    pub unsafe fn wait_reply(&mut self, timeout_ms: u64, hv: &mut dyn Hypervisor) -> bool {
         use crate::arch::aarch64::timer;
-        let freq   = timer::frequency();
-        let ticks  = freq / 1000 * timeout_ms;
-        let start  = timer::read_count();
+        let freq = timer::frequency();
+        let ticks = freq / 1000 * timeout_ms;
+        let start = timer::read_count();
         let mut got_reply = false;
 
         loop {
             self.poll_replies(|desc_idx, op, printed| {
                 log::info!(
                     "virtio: reply desc={} op={:?} printed={}",
-                    desc_idx, op, printed
+                    desc_idx,
+                    op,
+                    printed
                 );
                 got_reply = true;
             });

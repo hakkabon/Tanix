@@ -28,9 +28,9 @@ pub mod loader;
 pub mod sched;
 pub mod shmem;
 
-use crate::hypervisor::{Hypervisor, HvError, VmConfig, VmHandle};
-use crate::mem::{PhysAddr, PAGE_SIZE};
+use crate::hypervisor::{HvError, Hypervisor, VmConfig, VmHandle};
 use crate::mem::frame::alloc_frames;
+use crate::mem::{PhysAddr, PAGE_SIZE};
 
 // ── VM descriptor ─────────────────────────────────────────────────────────────
 
@@ -86,8 +86,7 @@ impl Manager {
         hv: &mut dyn Hypervisor,
     ) -> Result<VmHandle, HvError> {
         // 1. Allocate contiguous physical RAM for the guest.
-        let ram_base = unsafe { alloc_frames(ram_pages) }
-            .ok_or(HvError::NoMemory)?;
+        let ram_base = unsafe { alloc_frames(ram_pages) }.ok_or(HvError::NoMemory)?;
         let ram_size = ram_pages * PAGE_SIZE;
 
         // 2. Zero the whole region first — the guest expects its BSS and
@@ -101,11 +100,19 @@ impl Manager {
         let entry = loader::load_flat(image, ram_base, ram_size)?;
 
         // 4. Create VM through backend.
-        let config = VmConfig { ram_base, ram_size, entry, boot };
+        let config = VmConfig {
+            ram_base,
+            ram_size,
+            entry,
+            boot,
+        };
         let handle = hv.vm_create(config)?;
 
         // 5. Record locally.
-        let slot = self.vms.iter_mut().find(|s| s.is_none())
+        let slot = self
+            .vms
+            .iter_mut()
+            .find(|s| s.is_none())
             .ok_or(HvError::NoMemory)?;
 
         let mut name_buf = [0u8; 16];
@@ -123,7 +130,11 @@ impl Manager {
 
         log::info!(
             "vm::Manager: created '{}' handle={:?} ram={:#x}+{} KB entry={:#x}",
-            name, handle, ram_base, ram_size / 1024, entry
+            name,
+            handle,
+            ram_base,
+            ram_size / 1024,
+            entry
         );
 
         Ok(handle)

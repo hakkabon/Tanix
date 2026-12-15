@@ -54,7 +54,10 @@ impl Default for Heap {
 
 impl Heap {
     pub const fn new() -> Self {
-        Self { head: ptr::null_mut(), pages: 0 }
+        Self {
+            head: ptr::null_mut(),
+            pages: 0,
+        }
     }
 
     /// Lazy init: claim the first chunk of frames from the kernel.

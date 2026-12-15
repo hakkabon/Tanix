@@ -58,8 +58,13 @@ pub struct Pointer {
 }
 
 /// One empty event buffer per ring slot.
-static EVBUF: SyncUnsafeCell<[InputEvent; QUEUE_SIZE]> =
-    SyncUnsafeCell::new([InputEvent { kind: 0, code: 0, value: 0 }; QUEUE_SIZE]);
+static EVBUF: SyncUnsafeCell<[InputEvent; QUEUE_SIZE]> = SyncUnsafeCell::new(
+    [InputEvent {
+        kind: 0,
+        code: 0,
+        value: 0,
+    }; QUEUE_SIZE],
+);
 
 /// virtio-input event-queue driver for the QEMU tablet.
 pub struct Tablet {
@@ -92,7 +97,10 @@ impl Tablet {
                 d
             }
             None => {
-                sys::log(1, "tablet: device not found (add -device virtio-tablet-device)");
+                sys::log(
+                    1,
+                    "tablet: device not found (add -device virtio-tablet-device)",
+                );
                 return None;
             }
         };
@@ -122,7 +130,11 @@ impl Tablet {
         Some(Self {
             dev,
             queue,
-            state: Pointer { x: 0, y: 0, buttons: 0 },
+            state: Pointer {
+                x: 0,
+                y: 0,
+                buttons: 0,
+            },
         })
     }
 
@@ -154,8 +166,13 @@ impl Tablet {
 
 /// One empty event buffer per ring slot (keyboard — separate ring from the
 /// tablet so the two devices never trample each other's buffers).
-static KBD_EVBUF: SyncUnsafeCell<[InputEvent; QUEUE_SIZE]> =
-    SyncUnsafeCell::new([InputEvent { kind: 0, code: 0, value: 0 }; QUEUE_SIZE]);
+static KBD_EVBUF: SyncUnsafeCell<[InputEvent; QUEUE_SIZE]> = SyncUnsafeCell::new(
+    [InputEvent {
+        kind: 0,
+        code: 0,
+        value: 0,
+    }; QUEUE_SIZE],
+);
 
 /// virtio-input event-queue driver for the QEMU keyboard.
 pub struct Keyboard {
@@ -200,7 +217,8 @@ impl Keyboard {
         dev.driver_ok();
 
         let base = KBD_EVBUF.get() as *mut u8;
-        let added = dev.add_empty_buffers(&mut queue, base, size_of::<InputEvent>() as u32, QUEUE_SIZE);
+        let added =
+            dev.add_empty_buffers(&mut queue, base, size_of::<InputEvent>() as u32, QUEUE_SIZE);
         if added == 0 {
             sys::log(1, "kbd: no event buffers added");
             return None;

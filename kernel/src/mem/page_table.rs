@@ -100,13 +100,8 @@ pub const FLAGS_USER_RW: u64 = DESC_VALID
 /// Normal 4 KiB page, read-only at EL1 and EL0, executable only by EL0 —
 /// server code.  Read-only forbids EL0 writes; PXN keeps the kernel from
 /// executing it at EL1.
-pub const FLAGS_USER_RX: u64 = DESC_VALID
-    | DESC_PAGE
-    | DESC_AF
-    | DESC_SH_INNER
-    | DESC_AP_RO_EL0
-    | DESC_PXN
-    | ATTR_NORMAL;
+pub const FLAGS_USER_RX: u64 =
+    DESC_VALID | DESC_PAGE | DESC_AF | DESC_SH_INNER | DESC_AP_RO_EL0 | DESC_PXN | ATTR_NORMAL;
 
 /// Normal 4 KiB page, read-only at EL1 and EL0, non-executable — `.rodata`.
 pub const FLAGS_USER_RO: u64 = DESC_VALID

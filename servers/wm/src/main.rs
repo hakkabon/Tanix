@@ -21,12 +21,12 @@
 #![no_std]
 #![no_main]
 
+use core::sync::atomic::{AtomicU32, Ordering};
 use tanix_libsys::abi::{
     BootInfo, Message, M_ANY, M_DISPLAY_BLIT, M_DISPLAY_DRAW_TEXT, M_DISPLAY_FILL_RECT,
     M_DISPLAY_FLUSH, M_DISPLAY_GET_MODE, M_DISPLAY_MODE_REPLY, M_DISPLAY_TICK, M_WM_CLOSE,
     M_WM_CREATE, M_WM_CREATE_REPLY, M_WM_DONE, M_WM_FLUSH, M_WM_TICK, M_WM_TICK_REPLY,
 };
-use core::sync::atomic::{AtomicU32, Ordering};
 use tanix_libsys::{sync::SyncUnsafeCell, sys, Message as M};
 
 // ── Chrome geometry ───────────────────────────────────────────────────────────
@@ -76,8 +76,18 @@ struct Window {
 
 impl Window {
     const fn empty() -> Self {
-        Self { id: 0, app: 0, x: 0, y: 0, w: 0, h: 0, canvas: 0,
-               title: [0; 12], title_len: 0, dirty: false }
+        Self {
+            id: 0,
+            app: 0,
+            x: 0,
+            y: 0,
+            w: 0,
+            h: 0,
+            canvas: 0,
+            title: [0; 12],
+            title_len: 0,
+            dirty: false,
+        }
     }
 }
 
@@ -252,10 +262,18 @@ fn composite() {
         let y0 = (by.max(0)) as u32;
         let x1 = ((bx + bw).max(0) as u32).min(sw);
         let y1 = ((by + bh).max(0) as u32).min(sh);
-        if x0 < dx0 { dx0 = x0; }
-        if y0 < dy0 { dy0 = y0; }
-        if x1 > dx1 { dx1 = x1; }
-        if y1 > dy1 { dy1 = y1; }
+        if x0 < dx0 {
+            dx0 = x0;
+        }
+        if y0 < dy0 {
+            dy0 = y0;
+        }
+        if x1 > dx1 {
+            dx1 = x1;
+        }
+        if y1 > dy1 {
+            dy1 = y1;
+        }
     }
 
     // Always include the cursor region in the dirty rect (it moves on every
@@ -267,10 +285,18 @@ fn composite() {
         let cx1 = (px + 5).min(sw);
         let cy1 = (py + 5).min(sh);
         any_dirty = true;
-        if cx0 < dx0 { dx0 = cx0; }
-        if cy0 < dy0 { dy0 = cy0; }
-        if cx1 > dx1 { dx1 = cx1; }
-        if cy1 > dy1 { dy1 = cy1; }
+        if cx0 < dx0 {
+            dx0 = cx0;
+        }
+        if cy0 < dy0 {
+            dy0 = cy0;
+        }
+        if cx1 > dx1 {
+            dx1 = cx1;
+        }
+        if cy1 > dy1 {
+            dy1 = cy1;
+        }
     }
 
     // Nothing changed — skip the entire composite+flush round.
@@ -322,7 +348,12 @@ fn composite() {
             s[i] = if b.is_ascii_lowercase() { b - 32 } else { b };
         }
         let text = core::str::from_utf8(&s[..len]).unwrap_or("");
-        dtext(w.x + 4, w.y.saturating_sub(TITLE_H) + (TITLE_H - 8) / 2, TITLE_TEXT, text);
+        dtext(
+            w.x + 4,
+            w.y.saturating_sub(TITLE_H) + (TITLE_H - 8) / 2,
+            TITLE_TEXT,
+            text,
+        );
 
         // Mark clean — this window's canvas has now been composited.
         w.dirty = false;
@@ -368,7 +399,11 @@ fn serve_create(src: u32, msg: &Message) {
         && pages <= MAX_PAGES
         && bytes <= (pages as u64) * 4096
         && canvas != 0;
-    let slot = if valid { windows().iter().position(|wd| wd.id == 0) } else { None };
+    let slot = if valid {
+        windows().iter().position(|wd| wd.id == 0)
+    } else {
+        None
+    };
 
     match slot {
         None => reply(src, M_WM_CREATE_REPLY, &[0, 0, 0, 0, 0, 0]),
@@ -464,11 +499,15 @@ fn serve_tick(src: u32, msg: &Message) {
                 raise(hit);
                 mark_all_dirty(); // z-order changed
                 let off = (windows()[hit].x, windows()[hit].y);
-                unsafe { *DRAG.get() = Some((hit, px.saturating_sub(off.0), py.saturating_sub(off.1))) }
+                unsafe {
+                    *DRAG.get() = Some((hit, px.saturating_sub(off.0), py.saturating_sub(off.1)))
+                }
                 recomposite = true;
             } else if on_tb {
                 let off = (windows()[hit].x, windows()[hit].y);
-                unsafe { *DRAG.get() = Some((hit, px.saturating_sub(off.0), py.saturating_sub(off.1))) }
+                unsafe {
+                    *DRAG.get() = Some((hit, px.saturating_sub(off.0), py.saturating_sub(off.1)))
+                }
             } else if hit != n - 1 {
                 // Click anywhere raises the window to the top.
                 raise(hit);
@@ -566,8 +605,8 @@ pub extern "C" fn server_main(_info: *const BootInfo) -> ! {
     }
 
     composite(); // initial empty desktop — paint the background
-    // Force a full background fill on startup even though there are no dirty
-    // windows yet (the damage system would skip it otherwise).
+                 // Force a full background fill on startup even though there are no dirty
+                 // windows yet (the damage system would skip it otherwise).
     {
         let (sw, sh) = unsafe { *SCREEN.get() };
         dfill(0, 0, sw, sh, BG);

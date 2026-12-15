@@ -112,7 +112,7 @@ const fn default_machine() -> Machine {
             // GICv3: intc@17a00000 in qcs6490.dtsi
             //   distributor: 0x17A0_0000
             //   redistributors: 0x17A6_0000 (8 CPUs, stride 0x2_0000)
-            gic_dist_base:   0x17A0_0000,
+            gic_dist_base: 0x17A0_0000,
             gic_redist_base: 0x17A6_0000,
             gic_redist_stride: 0x2_0000,
             // GIC ITS: gic_its@17a40000 in qcs6490.dtsi

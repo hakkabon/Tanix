@@ -24,7 +24,7 @@ pub enum Opcode {
     /// Kernel → guest: print payload string.
     Print = 0x01,
     /// Guest → kernel: echo / acknowledgement, payload = bytes printed (u32 LE).
-    Echo  = 0x02,
+    Echo = 0x02,
 }
 
 /// Maximum payload bytes in a single message.
@@ -44,14 +44,16 @@ impl<'a> Msg<'a> {
     /// `ptr` must point to a `BUF_SIZE`-byte region in the shared-memory
     /// VirtQueue.
     pub unsafe fn from_ptr(ptr: *mut u8) -> Self {
-        Self { buf: &mut *(ptr as *mut [u8; BUF_SIZE]) }
+        Self {
+            buf: &mut *(ptr as *mut [u8; BUF_SIZE]),
+        }
     }
 
     pub fn opcode(&self) -> Option<Opcode> {
         match self.buf[0] {
             0x01 => Some(Opcode::Print),
             0x02 => Some(Opcode::Echo),
-            _    => None,
+            _ => None,
         }
     }
 

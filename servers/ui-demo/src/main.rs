@@ -71,8 +71,10 @@ pub extern "C" fn server_main(_info: *const BootInfo) -> ! {
         if pb & 1 == 1 {
             let moved_while_pressed = (px, py) != old_pos;
             if pressed_edge
-                && px >= btn_x && px < btn_x + btn_w
-                && py >= btn_y && py < btn_y + btn_h
+                && px >= btn_x
+                && px < btn_x + btn_w
+                && py >= btn_y
+                && py < btn_y + btn_h
             {
                 // Button toggle: flip the background colour.
                 bg = if bg == (0x20, 0x22, 0x2a) {
