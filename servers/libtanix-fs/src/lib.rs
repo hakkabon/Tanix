@@ -26,7 +26,10 @@ pub trait BlockIo {
     fn write_sector(&mut self, sector: u64, buf: &[u8; 512]) -> bool;
 }
 
-/// The number of clusters the FAT16 cache can hold entries for.
+/// The number of FAT entries the cache can hold.  Cluster numbers 0 and
+/// 1 are reserved, so the largest usable data cluster is
+/// `MAX_CACHED_CLUSTERS - 1` and the largest data-cluster count is
+/// `MAX_CACHED_CLUSTERS - 2`.
 pub const MAX_CACHED_CLUSTERS: usize = 4096;
 /// Maximum root-directory entries.
 pub const MAX_ROOT_ENTRIES: usize = 512;
@@ -38,6 +41,8 @@ pub type ShortName = [u8; 11];
 /// 0xFFF8..=0xFFFF == end-of-chain.
 const FAT_EOC: u16 = 0xFFFF;
 const FAT_FREE: u16 = 0x0000;
+/// Two FAT entries fit in one 512-byte sector.
+const FAT_ENTRIES_PER_SECTOR: usize = 256;
 
 /// Root-directory entry flags.
 pub const ATTR_READ_ONLY: u8 = 0x01;
@@ -102,8 +107,10 @@ impl DirEntry {
 impl DirEntry {
     /// Encode the 8.3 name as two u32 words (little-endian byte order).
     pub fn name_words(&self) -> (u32, u32) {
-        (u32::from_le_bytes([self.name[0], self.name[1], self.name[2], self.name[3]]),
-         u32::from_le_bytes([self.name[4], self.name[5], self.name[6], self.name[7]]))
+        (
+            u32::from_le_bytes([self.name[0], self.name[1], self.name[2], self.name[3]]),
+            u32::from_le_bytes([self.name[4], self.name[5], self.name[6], self.name[7]]),
+        )
     }
 }
 
@@ -136,6 +143,10 @@ pub struct Fat16 {
 
 impl Fat16 {
     /// Read the boot sector and initialise the volume structure.
+    ///
+    /// Every geometry field is validated before it is used to index the
+    /// FAT cache or compute a sector: a malformed or truncated image must
+    /// return `None`, never panic or read outside the declared volume.
     pub fn mount(blk: &mut dyn BlockIo) -> Option<Fat16> {
         let mut bs = [0u8; 512];
         if !blk.read_sector(0, &mut bs) {
@@ -158,7 +169,12 @@ impl Fat16 {
         let total_sectors = u16::from_le_bytes([bs[0x13], bs[0x14]]);
         let media = bs[0x15];
         let fat_sectors = u16::from_le_bytes([bs[0x16], bs[0x17]]);
-        if num_fats == 0 || fat_sectors == 0 || total_sectors == 0 {
+        if reserved == 0
+            || num_fats == 0
+            || root_entries == 0
+            || fat_sectors == 0
+            || total_sectors == 0
+        {
             return None;
         }
         // Reject FAT12/16-in-FAT16-form mismatches: real FAT16 volumes use
@@ -175,7 +191,15 @@ impl Fat16 {
         }
         let total_clusters =
             ((total_sectors as u64 - data_base) / sectors_per_cluster as u64) as u16;
-        if total_clusters < 2 || total_clusters > MAX_CACHED_CLUSTERS as u16 {
+        // Clusters are numbered from 2, so the FAT must hold entries
+        // 0..=total_clusters+1.  The cache is fixed-size; reject volumes
+        // that would need more entries than it (or the on-disk FAT) can
+        // represent rather than silently truncating cluster numbers.
+        let needed_entries = total_clusters as usize + 2;
+        if total_clusters < 2
+            || needed_entries > MAX_CACHED_CLUSTERS
+            || fat_sectors as usize * FAT_ENTRIES_PER_SECTOR < needed_entries
+        {
             return None;
         }
 
@@ -190,18 +214,21 @@ impl Fat16 {
             total_clusters,
             cluster_bytes: 512u32 * sectors_per_cluster as u32,
             fat: [0; MAX_CACHED_CLUSTERS * 2],
-            fat_entries: total_clusters,
+            fat_entries: needed_entries as u16,
         };
 
-        // Load the whole FAT (the cached portion).
-        for i in 0..fat_sectors {
+        // Load the cached portion of the FAT.  The on-disk FAT may be
+        // larger than the cache (e.g. a 64-sector FAT for a small data
+        // area); never read past the cache's backing array.
+        let cache_sectors = fs.fat.len() / 512;
+        let load_sectors = (fat_sectors as usize).min(cache_sectors);
+        for i in 0..load_sectors {
             let mut sec = [0u8; 512];
             if !blk.read_sector(fat_base + i as u64, &mut sec) {
                 return None;
             }
-            let dst = i as usize * 512;
-            let n = (fs.fat.len() - dst).min(512);
-            fs.fat[dst..dst + n].copy_from_slice(&sec[..n]);
+            let dst = i * 512;
+            fs.fat[dst..dst + 512].copy_from_slice(&sec);
         }
         Some(fs)
     }
@@ -210,26 +237,40 @@ impl Fat16 {
 
     #[inline]
     fn fat_entry(&self, cluster: u16) -> u16 {
+        if cluster as usize >= self.fat_entries as usize {
+            return 0;
+        }
         let i = cluster as usize * 2;
+        if i + 1 >= self.fat.len() {
+            return 0;
+        }
         u16::from_le_bytes([self.fat[i], self.fat[i + 1]])
     }
 
-    fn set_fat_entry(&mut self, cluster: u16, value: u16) {
+    fn set_fat_entry(&mut self, cluster: u16, value: u16) -> bool {
+        if cluster as usize >= self.fat_entries as usize {
+            return false;
+        }
         let i = cluster as usize * 2;
+        if i + 1 >= self.fat.len() {
+            return false;
+        }
         self.fat[i] = (value & 0xFF) as u8;
         self.fat[i + 1] = (value >> 8) as u8;
+        true
     }
 
-    /// Persist the cached FAT back to the volume.
+    /// Persist the cached FAT back to the volume.  Only the sectors that
+    /// hold valid entries are written, so a FAT larger than the cache (or
+    /// larger than the data area needs) is never clobbered with zeros.
     pub fn flush_fat(&self, blk: &mut dyn BlockIo) -> bool {
-        let n = self.fat_entries as usize * 2;
-        for i in 0..self.fat_sectors {
+        let bytes = self.fat_entries as usize * 2;
+        let sectors = bytes.div_ceil(512).min(self.fat_sectors as usize);
+        for i in 0..sectors {
             let mut sec = [0u8; 512];
-            let src = i as usize * 512;
-            if src < n {
-                let take = (n - src).min(512);
-                sec[..take].copy_from_slice(&self.fat[src..src + take]);
-            }
+            let src = i * 512;
+            let take = (bytes - src).min(512);
+            sec[..take].copy_from_slice(&self.fat[src..src + take]);
             if !blk.write_sector(self.fat_base + i as u64, &sec) {
                 return false;
             }
@@ -237,25 +278,38 @@ impl Fat16 {
         true
     }
 
+    /// Absolute sector of data cluster `cluster`, or `None` when the
+    /// cluster number is reserved/out of range for this volume.
     #[inline]
-    pub fn sector_of(&self, cluster: u16) -> u64 {
-        self.data_base + ((cluster as u64 - 2) * self.sectors_per_cluster as u64)
+    pub fn sector_of(&self, cluster: u16) -> Option<u64> {
+        if cluster < 2 || cluster as usize >= self.fat_entries as usize {
+            return None;
+        }
+        Some(self.data_base + (cluster as u64 - 2) * self.sectors_per_cluster as u64)
     }
 
     /// Number of free clusters (FAT entries == 0).
     pub fn free_clusters(&self) -> u16 {
-        (2..self.fat_entries).filter(|&c| self.fat_entry(c) == FAT_FREE).count() as u16
+        (2..self.fat_entries)
+            .filter(|&c| self.fat_entry(c) == FAT_FREE)
+            .count() as u16
     }
 
     /// Find a free cluster and chain `prev` → it (or end the chain if
     /// `prev` is 0).  Returns the new cluster, or None when the volume is
-    /// full.  The caller must `flush_fat` before the changes hit disk.
+    /// full or `prev` is not a valid data cluster.  The caller must
+    /// `flush_fat` before the changes hit disk.
     pub fn alloc_cluster(&mut self, prev: u16) -> Option<u16> {
+        if prev != 0 && (prev < 2 || prev as usize >= self.fat_entries as usize) {
+            return None;
+        }
         for c in 2..self.fat_entries {
             if self.fat_entry(c) == FAT_FREE {
-                self.set_fat_entry(c, FAT_EOC);
-                if prev != 0 {
-                    self.set_fat_entry(prev, c);
+                if !self.set_fat_entry(c, FAT_EOC) {
+                    return None;
+                }
+                if prev != 0 && !self.set_fat_entry(prev, c) {
+                    return None;
                 }
                 return Some(c);
             }
@@ -264,11 +318,15 @@ impl Fat16 {
     }
 
     /// Follow the cluster chain one step: `cluster` → its successor (0 =
-    /// free, 0xFFF8..=0xFFFF = end of chain).
+    /// free/end/corrupt).  Out-of-range links are treated as end-of-chain
+    /// so a corrupt directory entry cannot escape the data area.
     pub fn next_cluster(&self, cluster: u16) -> u16 {
+        if cluster < 2 || cluster as usize >= self.fat_entries as usize {
+            return 0;
+        }
         let e = self.fat_entry(cluster);
-        if e >= 0xFFF8 || e < 2 {
-            return 0; // EOC (or corrupt)
+        if !(2..0xFFF8).contains(&e) || e as usize >= self.fat_entries as usize {
+            return 0;
         }
         e
     }
@@ -285,19 +343,22 @@ impl Fat16 {
         let mut base = name;
         if let Some(dot) = name.rfind('.') {
             let ext = &name[dot + 1..];
-            if ext.len() > 3 {
+            if ext.is_empty() || ext.len() > 3 {
                 return None;
             }
             base = &name[..dot];
             for (i, b) in ext.bytes().enumerate() {
+                if !valid_name_byte(b) {
+                    return None;
+                }
                 out[8 + i] = b.to_ascii_uppercase();
             }
         }
-        if base.len() > 8 {
+        if base.is_empty() || base.len() > 8 {
             return None;
         }
         for (i, b) in base.bytes().enumerate() {
-            if !(b.is_ascii_alphanumeric() || b == b' ' || b == b'_' || b == b'-') {
+            if !valid_name_byte(b) {
                 return None;
             }
             out[i] = b.to_ascii_uppercase();
@@ -307,6 +368,9 @@ impl Fat16 {
 
     /// Read the root-directory sector hosting entry `idx`.
     fn read_root_sector(&self, blk: &mut dyn BlockIo, idx: usize, sec: &mut [u8; 512]) -> bool {
+        if idx >= self.root_entries as usize {
+            return false;
+        }
         let sect = self.root_base + (idx / 16) as u64; // 16 entries per 512 B
         blk.read_sector(sect, sec)
     }
@@ -318,7 +382,8 @@ impl Fat16 {
             if !self.read_root_sector(blk, idx, &mut sec) {
                 return None;
             }
-            let e: DirEntry = unsafe { core::ptr::read_unaligned(sec.as_ptr().add((idx % 16) * 32).cast()) };
+            let e: DirEntry =
+                unsafe { core::ptr::read_unaligned(sec.as_ptr().add((idx % 16) * 32).cast()) };
             if e.is_empty() {
                 return None; // end of directory
             }
@@ -345,11 +410,20 @@ impl Fat16 {
         if offset >= size || out.is_empty() {
             return 0;
         }
+        if first_cluster < 2 || first_cluster as usize >= self.fat_entries as usize {
+            return 0;
+        }
         let cb = self.cluster_bytes as usize;
         let mut cluster = first_cluster;
         let mut skip = offset as usize;
-        // Walk to the covering cluster.
+        // Walk to the covering cluster.  Bound the walk by the volume's
+        // cluster count so a corrupt cyclic chain cannot spin forever.
+        let mut hops = 0usize;
         while cluster >= 2 && skip >= cb {
+            hops += 1;
+            if hops > self.total_clusters as usize {
+                return 0;
+            }
             skip -= cb;
             cluster = self.next_cluster(cluster);
             if cluster == 0 {
@@ -363,8 +437,15 @@ impl Fat16 {
         let mut written = 0usize;
         let mut sec = [0u8; 512];
         let mut sskip = skip; // intra-cluster bytes to drop (first cluster only)
+        let mut hops = 0usize;
         while cluster >= 2 && written < remain && written < out.len() {
-            let sector = self.sector_of(cluster);
+            hops += 1;
+            if hops > self.total_clusters as usize {
+                break;
+            }
+            let Some(sector) = self.sector_of(cluster) else {
+                break;
+            };
             for i in 0..self.sectors_per_cluster as usize {
                 if written >= remain || written >= out.len() {
                     break;
@@ -399,6 +480,17 @@ impl Fat16 {
         offset: u32,
         data: &[u8],
     ) -> Option<u32> {
+        if entry_idx >= self.root_entries as usize {
+            return None;
+        }
+        // Sparse writes are not supported, and the resulting file size
+        // must stay representable in the 32-bit directory-entry field.
+        if offset > entry.size {
+            return None;
+        }
+        if offset as u64 + data.len() as u64 > u32::MAX as u64 {
+            return None;
+        }
         if data.is_empty() {
             return Some(entry.size);
         }
@@ -414,6 +506,9 @@ impl Fat16 {
             cluster = self.alloc_cluster(0)?;
             entry.start_cluster = cluster;
         }
+        if cluster < 2 || cluster as usize >= self.fat_entries as usize {
+            return None;
+        }
 
         // Walk to the covering cluster.
         while cluster >= 2 && skip >= cb {
@@ -426,14 +521,14 @@ impl Fat16 {
                 cluster = next;
             }
         }
-        if cluster < 2 {
+        if cluster < 2 || cluster as usize >= self.fat_entries as usize {
             return None;
         }
 
         let mut sskip = skip; // intra-cluster bytes to skip (first cluster only)
 
         while src < data.len() {
-            let sector = self.sector_of(cluster);
+            let sector = self.sector_of(cluster)?;
             for i in 0..self.sectors_per_cluster as usize {
                 if src == data.len() {
                     break;
@@ -460,7 +555,11 @@ impl Fat16 {
             sskip = 0;
             if src < data.len() {
                 let next = self.next_cluster(cluster);
-                cluster = if next == 0 { self.alloc_cluster(cluster)? } else { next };
+                cluster = if next == 0 {
+                    self.alloc_cluster(cluster)?
+                } else {
+                    next
+                };
             }
         }
         entry.size = entry.size.max(pos as u32);
@@ -468,12 +567,17 @@ impl Fat16 {
         if !self.flush_fat(blk) {
             return None;
         }
-        self.write_root_entry(blk, entry_idx, entry);
+        if !self.write_root_entry(blk, entry_idx, entry) {
+            return None;
+        }
         Some(entry.size)
     }
 
     /// Write a root entry back to its slot on disk.
     pub fn write_root_entry(&self, blk: &mut dyn BlockIo, idx: usize, e: &DirEntry) -> bool {
+        if idx >= self.root_entries as usize {
+            return false;
+        }
         let mut sec = [0u8; 512];
         if !self.read_root_sector(blk, idx, &mut sec) {
             return false;
@@ -488,17 +592,14 @@ impl Fat16 {
 
     /// Create a new root file entry in the first free slot.  Returns its
     /// index.  `size` starts at 0.
-    pub fn create_root_file(
-        &mut self,
-        blk: &mut dyn BlockIo,
-        name: &ShortName,
-    ) -> Option<usize> {
+    pub fn create_root_file(&mut self, blk: &mut dyn BlockIo, name: &ShortName) -> Option<usize> {
         for idx in 0..self.root_entries as usize {
             let mut sec = [0u8; 512];
             if !self.read_root_sector(blk, idx, &mut sec) {
                 return None;
             }
-            let e: DirEntry = unsafe { core::ptr::read_unaligned(sec.as_ptr().add((idx % 16) * 32).cast()) };
+            let e: DirEntry =
+                unsafe { core::ptr::read_unaligned(sec.as_ptr().add((idx % 16) * 32).cast()) };
             if e.is_empty() || e.is_deleted() {
                 let mut ne = DirEntry::EMPTY;
                 ne.name = *name;
@@ -515,6 +616,13 @@ impl Fat16 {
     }
 }
 
+/// Bytes allowed in an 8.3 base or extension (the conservative subset
+/// the server already accepted for the base).
+#[inline]
+fn valid_name_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b' ' || b == b'_' || b == b'-'
+}
+
 /// `ptr::write_unaligned`-style store (keeps the no_std surface tidy).
 #[inline]
 unsafe fn ptr_write_unaligned<T: Copy>(p: *mut T, v: T) {
@@ -525,58 +633,114 @@ unsafe fn ptr_write_unaligned<T: Copy>(p: *mut T, v: T) {
 mod tests {
     use super::*;
 
-    /// A tiny in-memory volume mirroring `scripts/mkfat16.py`: 2048
-    /// sectors, 1 reserved, 1 FAT (2 sectors), 16 root entries, cluster =
-    /// 4 sectors.
+    /// A tiny in-memory volume.  The default geometry mirrors the shape
+    /// of `scripts/mkfat16.py` (but scaled down): 2048 sectors, 1
+    /// reserved, 1 FAT (3 sectors), 16 root entries, cluster = 4
+    /// sectors.  The FAT has 768 entries for 510 data clusters, so it is
+    /// large enough for the declared data area.
     struct MemBlk {
         sectors: Vec<[u8; 512]>,
+        reads: usize,
+        writes: usize,
+        written: Vec<u64>,
     }
 
     impl MemBlk {
-        fn new() -> MemBlk {
-            let mut sectors = vec![[0u8; 512]; 2048];
-            // Boot sector.
-            let bs = &mut sectors[0];
-            bs[0x0B] = 0; bs[0x0C] = 2; // bytes/sector = 512
-            bs[0x0D] = 4; // sectors/cluster
-            bs[0x0E] = 1; bs[0x0F] = 0; // reserved
-            bs[0x10] = 1; // 1 FAT
-            bs[0x11] = 16; bs[0x12] = 0; // root entries
-            bs[0x13] = 0; bs[0x14] = 8; // total sectors = 2048
-            bs[0x15] = 0xF8; // media
-            bs[0x16] = 2; bs[0x17] = 0; // FAT = 2 sectors
-            bs[510] = 0x55; bs[511] = 0xAA;
-            MemBlk { sectors }
+        fn blank(n: usize) -> MemBlk {
+            MemBlk {
+                sectors: vec![[0u8; 512]; n],
+                reads: 0,
+                writes: 0,
+                written: Vec::new(),
+            }
         }
+
+        fn new() -> MemBlk {
+            let mut b = MemBlk::blank(2048);
+            b.bpb(4, 1, 1, 16, 2048, 3);
+            b
+        }
+
+        /// Write a boot sector with the given geometry.  The sector size
+        /// (512) and the boot signature are always valid; tests mutate
+        /// individual fields when they need a malformed image.
+        fn bpb(
+            &mut self,
+            spc: u8,
+            reserved: u16,
+            fats: u8,
+            root_entries: u16,
+            total: u16,
+            fat_sectors: u16,
+        ) {
+            let bs = &mut self.sectors[0];
+            bs.fill(0);
+            bs[0x0B..0x0D].copy_from_slice(&512u16.to_le_bytes());
+            bs[0x0D] = spc;
+            bs[0x0E..0x10].copy_from_slice(&reserved.to_le_bytes());
+            bs[0x10] = fats;
+            bs[0x11..0x13].copy_from_slice(&root_entries.to_le_bytes());
+            bs[0x13..0x15].copy_from_slice(&total.to_le_bytes());
+            bs[0x15] = 0xF8; // media
+            bs[0x16..0x18].copy_from_slice(&fat_sectors.to_le_bytes());
+            bs[510] = 0x55;
+            bs[511] = 0xAA;
+        }
+
+        fn fat_set(&mut self, cluster: u16, value: u16) {
+            let fat_off = cluster as usize * 2;
+            let sec = &mut self.sectors[1 + fat_off / 512];
+            let o = fat_off % 512;
+            sec[o] = (value & 0xFF) as u8;
+            sec[o + 1] = (value >> 8) as u8;
+        }
+
         fn cluster_chain(&mut self, first: u16, count: u16) {
             // Write FAT entries: first → ... → EOC.
             let mut c = first;
             for i in 0..count {
                 let next = if i + 1 == count { 0xFFFF } else { c + 1 };
-                let fat_off = c as usize * 2;
-                let sec = &mut self.sectors[1 + fat_off / 512];
-                let o = fat_off % 512;
-                sec[o] = (next & 0xFF) as u8;
-                sec[o + 1] = (next >> 8) as u8;
+                self.fat_set(c, next);
                 c = next;
             }
         }
-        fn root(&mut self, idx: usize, e: &DirEntry) {
-            let sec = &mut self.sectors[1 + 2 + idx / 16];
+
+        fn root_at(&mut self, root_base: usize, idx: usize, e: &DirEntry) {
+            let sec = &mut self.sectors[root_base + idx / 16];
             unsafe {
                 let p = sec.as_mut_ptr().add((idx % 16) * 32).cast::<DirEntry>();
                 ptr_write_unaligned(p, *e);
             }
         }
+
+        /// Default fixture: root starts at sector 4 (1 reserved + 3 FAT).
+        fn root(&mut self, idx: usize, e: &DirEntry) {
+            self.root_at(4, idx, e);
+        }
     }
 
     impl BlockIo for MemBlk {
         fn read_sector(&mut self, sector: u64, buf: &mut [u8; 512]) -> bool {
-            buf.copy_from_slice(&self.sectors[sector as usize]);
+            let Ok(i) = usize::try_from(sector) else {
+                return false;
+            };
+            let Some(src) = self.sectors.get(i) else {
+                return false;
+            };
+            buf.copy_from_slice(src);
+            self.reads += 1;
             true
         }
         fn write_sector(&mut self, sector: u64, buf: &[u8; 512]) -> bool {
-            self.sectors[sector as usize].copy_from_slice(buf);
+            let Ok(i) = usize::try_from(sector) else {
+                return false;
+            };
+            let Some(dst) = self.sectors.get_mut(i) else {
+                return false;
+            };
+            dst.copy_from_slice(buf);
+            self.writes += 1;
+            self.written.push(sector);
             true
         }
     }
@@ -596,22 +760,23 @@ mod tests {
         // File A.TXT: clusters 2,3,4 (3 × 2048 B), size 3000.
         blk.cluster_chain(2, 3);
         for i in 0..3000 {
-            let sec = &mut blk.sectors[4 + i / 512]; // data_base=4 (1 res + 2 FAT + 1 root)
+            let sec = &mut blk.sectors[5 + i / 512]; // data_base=5 (1 res + 3 FAT + 1 root)
             sec[i % 512] = (i % 251) as u8;
         }
         blk.root(0, &fat16_entry("A.TXT", 2, 3000));
 
         let mut fs = Fat16::mount(&mut blk).unwrap();
         assert_eq!(fs.sectors_per_cluster, 4);
-        assert_eq!(fs.data_base, 4);
-        assert_eq!(fs.total_clusters, (2048 - 4) / 4);
+        assert_eq!(fs.data_base, 5);
+        assert_eq!(fs.fat_entries, 512);
+        assert_eq!(fs.total_clusters, (2048 - 5) / 4);
 
         // Read the whole file.
         let mut out = [0u8; 64];
         let n = fs.read_file(&mut blk, 2, 3000, 0, &mut out);
         assert_eq!(n, 64);
-        for i in 0..64 {
-            assert_eq!(out[i], (i % 251) as u8);
+        for (i, &byte) in out.iter().enumerate() {
+            assert_eq!(byte, (i % 251) as u8);
         }
         // Read at an offset crossing the cluster boundary.
         let mut out2 = [0u8; 32];
@@ -630,7 +795,9 @@ mod tests {
         // Append: extend from 3000 to 3100.
         let mut e = e;
         let payload = [0xAAu8; 100];
-        let new_size = fs.write_file(&mut blk, idx, &mut e, 3000, &payload).unwrap();
+        let new_size = fs
+            .write_file(&mut blk, idx, &mut e, 3000, &payload)
+            .unwrap();
         assert_eq!(new_size, 3100);
         let mut tail = [0u8; 100];
         fs.read_file(&mut blk, 2, 3100, 3000, &mut tail);
@@ -652,7 +819,7 @@ mod tests {
         for (i, (name, cluster, size)) in spec.iter().enumerate() {
             blk.root(i, &fat16_entry(name, *cluster, *size));
         }
-        let mut fs = Fat16::mount(&mut blk).unwrap();
+        let fs = Fat16::mount(&mut blk).unwrap();
         for (i, (name, cluster, size)) in spec.iter().enumerate() {
             let short = Fat16::short_name(name).unwrap();
             let (idx, e) = fs.find_root(&mut blk, &short).unwrap();
@@ -682,5 +849,260 @@ mod tests {
         let mut readback = [0u8; 5000];
         fs.read_file(&mut blk, e.start_cluster, 5000, 0, &mut readback);
         assert!(readback.iter().all(|&b| b == 0x7E));
+    }
+
+    #[test]
+    fn mount_rejects_bad_bpb() {
+        // Missing boot signature.
+        let mut b = MemBlk::new();
+        b.sectors[0][510] = 0;
+        assert!(Fat16::mount(&mut b).is_none());
+
+        // Unsupported sector size.
+        let mut b = MemBlk::new();
+        b.sectors[0][0x0B..0x0D].copy_from_slice(&1024u16.to_le_bytes());
+        assert!(Fat16::mount(&mut b).is_none());
+
+        // Zero / non-power-of-two sectors per cluster.
+        let mut b = MemBlk::new();
+        b.sectors[0][0x0D] = 0;
+        assert!(Fat16::mount(&mut b).is_none());
+        let mut b = MemBlk::new();
+        b.sectors[0][0x0D] = 3;
+        assert!(Fat16::mount(&mut b).is_none());
+
+        // Reserved sectors, FAT count, root entries, total sectors and
+        // FAT size must all be non-zero.
+        for (spc, reserved, fats, root, total, fat_sectors) in [
+            (4, 0, 1, 16, 2048, 3),
+            (4, 1, 0, 16, 2048, 3),
+            (4, 1, 1, 0, 2048, 3),
+            (4, 1, 1, 16, 0, 3),
+            (4, 1, 1, 16, 2048, 0),
+        ] {
+            let mut b = MemBlk::new();
+            b.bpb(spc, reserved, fats, root, total, fat_sectors);
+            assert!(Fat16::mount(&mut b).is_none());
+        }
+    }
+
+    #[test]
+    fn mount_rejects_inconsistent_geometry() {
+        // The data area starts at or past the end of the volume.
+        let mut b = MemBlk::blank(8);
+        b.bpb(4, 1, 1, 16, 3, 1);
+        assert!(Fat16::mount(&mut b).is_none());
+
+        // Fewer than two data clusters.
+        let mut b = MemBlk::blank(16);
+        b.bpb(4, 1, 1, 16, 10, 1);
+        assert!(Fat16::mount(&mut b).is_none());
+
+        // More clusters than the fixed FAT cache can represent.
+        let mut b = MemBlk::blank(4200);
+        b.bpb(1, 1, 1, 16, 4200, 17);
+        assert!(Fat16::mount(&mut b).is_none());
+
+        // The FAT is too small for the declared data area.
+        let mut b = MemBlk::blank(1024);
+        b.bpb(1, 1, 1, 16, 1024, 2);
+        assert!(Fat16::mount(&mut b).is_none());
+
+        // Exactly enough FAT space is accepted.
+        let mut b = MemBlk::blank(1024);
+        b.bpb(1, 1, 1, 16, 1024, 4);
+        let fs = Fat16::mount(&mut b).unwrap();
+        assert_eq!(fs.total_clusters, 1018);
+        assert_eq!(fs.fat_entries, 1020);
+    }
+
+    #[test]
+    fn mount_caps_fat_cache_reads() {
+        // A 64-sector FAT (16 KiB) is far larger than the 4 KiB cache.
+        // Mount must read only the cache-sized prefix, not walk off the
+        // end of the cache array.
+        let mut b = MemBlk::blank(1024);
+        b.bpb(4, 1, 1, 16, 1024, 64);
+        let fs = Fat16::mount(&mut b).unwrap();
+        assert_eq!(fs.total_clusters, 239);
+        assert_eq!(fs.fat_entries, 241);
+        assert_eq!(b.reads, 1 + 16, "boot sector + 16 cached FAT sectors");
+        assert_eq!(fs.next_cluster(2), 0);
+    }
+
+    #[test]
+    fn mount_caps_root_entries_without_shifting_data() {
+        let mut b = MemBlk::blank(2048);
+        b.bpb(4, 1, 1, 1024, 2048, 4);
+        let fs = Fat16::mount(&mut b).unwrap();
+        assert_eq!(fs.root_entries, MAX_ROOT_ENTRIES as u16);
+        assert_eq!(fs.root_base, 5);
+        assert_eq!(fs.data_base, 69); // 64 root sectors after the FAT
+        assert_eq!(fs.total_clusters, (2048 - 69) / 4);
+    }
+
+    #[test]
+    fn fat_entries_cover_last_cluster() {
+        // 64 sectors, 1 reserved, 1 FAT sector, 1 root sector, 1
+        // sector/cluster: data clusters 2..=62.  Fill every entry except
+        // the last valid cluster and check it is still allocatable.
+        let mut b = MemBlk::blank(64);
+        b.bpb(1, 1, 1, 16, 64, 1);
+        for c in 2..=61 {
+            b.fat_set(c, 0xFFFF);
+        }
+        let mut fs = Fat16::mount(&mut b).unwrap();
+        assert_eq!(fs.total_clusters, 61);
+        assert_eq!(fs.fat_entries, 63);
+        assert_eq!(fs.free_clusters(), 1);
+        assert_eq!(fs.alloc_cluster(0), Some(62));
+        assert_eq!(fs.alloc_cluster(0), None);
+    }
+
+    #[test]
+    fn cluster_bounds_are_enforced() {
+        let mut b = MemBlk::new();
+        b.cluster_chain(2, 2); // 2 → 3 (EOC)
+        b.fat_set(5, 60000); // out-of-range successor
+        let mut fs = Fat16::mount(&mut b).unwrap();
+
+        assert_eq!(fs.next_cluster(0), 0);
+        assert_eq!(fs.next_cluster(1), 0);
+        assert_eq!(fs.next_cluster(2), 3);
+        assert_eq!(fs.next_cluster(3), 0);
+        assert_eq!(fs.next_cluster(5), 0);
+        assert_eq!(fs.next_cluster(fs.fat_entries), 0);
+        assert_eq!(fs.next_cluster(65535), 0);
+
+        assert_eq!(fs.sector_of(0), None);
+        assert_eq!(fs.sector_of(1), None);
+        assert_eq!(fs.sector_of(fs.fat_entries), None);
+        assert_eq!(fs.sector_of(2), Some(5));
+        assert_eq!(fs.alloc_cluster(1), None);
+        assert_eq!(fs.alloc_cluster(60000), None);
+    }
+
+    #[test]
+    fn read_file_rejects_out_of_range_clusters_and_offsets() {
+        let mut b = MemBlk::new();
+        b.cluster_chain(2, 2);
+        let fs = Fat16::mount(&mut b).unwrap();
+        let mut out = [0u8; 64];
+
+        assert_eq!(fs.read_file(&mut b, 0, 100, 0, &mut out), 0);
+        assert_eq!(fs.read_file(&mut b, 1, 100, 0, &mut out), 0);
+        assert_eq!(fs.read_file(&mut b, 60000, 100, 0, &mut out), 0);
+        assert_eq!(fs.read_file(&mut b, fs.fat_entries, 100, 0, &mut out), 0);
+        assert_eq!(fs.read_file(&mut b, 2, 100, 100, &mut out), 0);
+        assert_eq!(fs.read_file(&mut b, 2, 100, 101, &mut out), 0);
+        assert_eq!(fs.read_file(&mut b, 2, 100, 0, &mut []), 0);
+        // A 4 GiB-ish offset walks off the (short) chain without looping.
+        assert_eq!(fs.read_file(&mut b, 2, u32::MAX, u32::MAX - 1, &mut out), 0);
+
+        // A chain link past the end of the data area ends the read.
+        let mut b2 = MemBlk::new();
+        b2.fat_set(2, 60000);
+        let fs2 = Fat16::mount(&mut b2).unwrap();
+        assert_eq!(fs2.read_file(&mut b2, 2, 3000, 2048, &mut out), 0);
+    }
+
+    #[test]
+    fn write_file_rejects_invalid_requests() {
+        let mut b = MemBlk::new();
+        b.root(0, &fat16_entry("A.TXT", 2, 100));
+        let mut fs = Fat16::mount(&mut b).unwrap();
+        let name = Fat16::short_name("A.TXT").unwrap();
+        let (idx, mut e) = fs.find_root(&mut b, &name).unwrap();
+        assert_eq!(idx, 0);
+        let payload = [0xAAu8; 8];
+
+        // Sparse write (offset beyond EOF).
+        assert!(fs.write_file(&mut b, idx, &mut e, 101, &payload).is_none());
+        // Entry index outside the root directory.
+        assert!(fs
+            .write_file(&mut b, fs.root_entries as usize, &mut e, 0, &payload)
+            .is_none());
+        // File size would overflow the u32 directory field.
+        let mut big = e;
+        big.size = u32::MAX - 2;
+        assert!(fs
+            .write_file(&mut b, idx, &mut big, u32::MAX - 2, &payload)
+            .is_none());
+        // Corrupt start cluster / reserved cluster.
+        let mut bad = e;
+        bad.start_cluster = 60000;
+        assert!(fs.write_file(&mut b, idx, &mut bad, 0, &payload).is_none());
+        let mut bad = e;
+        bad.start_cluster = 1;
+        assert!(fs.write_file(&mut b, idx, &mut bad, 0, &payload).is_none());
+        // Out-of-range root entry store.
+        assert!(!fs.write_root_entry(&mut b, fs.root_entries as usize, &e));
+    }
+
+    #[test]
+    fn short_name_rejects_malformed_names() {
+        let mut expected = [b' '; 11];
+        expected[..6].copy_from_slice(b"README");
+        expected[8..].copy_from_slice(b"TXT");
+        assert_eq!(Fat16::short_name("readme.txt"), Some(expected));
+
+        assert!(Fat16::short_name("ABCDEFGH.TXT").is_some());
+        assert!(Fat16::short_name("A B.TXT").is_some());
+        assert!(Fat16::short_name("A_B-C.D").is_some());
+
+        for bad in [
+            "",
+            "TOOLONGNAME.TXT",
+            "ABCDEFGHI.TXT",
+            "A.TOOLONG",
+            ".TXT",
+            "A.",
+            ".",
+            "..",
+            "BAD*.TXT",
+            "A.B?",
+            "A/B",
+            "é.txt",
+        ] {
+            assert!(Fat16::short_name(bad).is_none(), "accepted {bad:?}");
+        }
+    }
+
+    #[test]
+    fn flush_fat_writes_only_valid_sectors() {
+        // Default fixture: 3 FAT sectors on disk, but 512 valid entries
+        // (1024 B) fit in two.  The third sector must not be zeroed.
+        let mut b = MemBlk::new();
+        let fs = Fat16::mount(&mut b).unwrap();
+        assert_eq!(b.writes, 0);
+        assert!(fs.flush_fat(&mut b));
+        assert_eq!(b.writes, 2);
+        assert_eq!(b.written, vec![1, 2]);
+
+        // A FAT larger than the cache only flushes the sectors that hold
+        // valid entries.
+        let mut b = MemBlk::blank(1024);
+        b.bpb(4, 1, 1, 16, 1024, 64);
+        let fs = Fat16::mount(&mut b).unwrap();
+        assert_eq!(fs.fat_entries, 241);
+        b.writes = 0;
+        b.written.clear();
+        assert!(fs.flush_fat(&mut b));
+        assert_eq!(b.writes, 1);
+        assert_eq!(b.written, vec![1]);
+    }
+
+    #[test]
+    fn mount_accepts_minimum_volume() {
+        let mut b = MemBlk::blank(5);
+        b.bpb(1, 1, 1, 2, 5, 1);
+        let fs = Fat16::mount(&mut b).unwrap();
+        assert_eq!(fs.root_entries, 2);
+        assert_eq!(fs.data_base, 3);
+        assert_eq!(fs.total_clusters, 2);
+        assert_eq!(fs.fat_entries, 4);
+        assert_eq!(fs.sector_of(2), Some(3));
+        assert_eq!(fs.sector_of(3), Some(4));
+        assert_eq!(fs.sector_of(4), None);
     }
 }

@@ -2,13 +2,15 @@
 """Build the Phase-20 demo FAT16 volume (2 MiB, 512 B sectors).
 
 Geometry (consistent with `servers/libtanix-fs` and its unit tests):
-  reserved = 1 sector, 1 FAT of 2 sectors, root = 64 entries (4 sectors),
-  cluster = 4 sectors (2 KiB), data area starts at sector 7.
+  reserved = 1 sector, 1 FAT of 4 sectors (1024 entries), root = 64
+  entries (4 sectors), cluster = 4 sectors (2 KiB), data area starts at
+  sector 9.  The FAT must cover entries 0..=total_clusters+1; the mount
+  path rejects a volume whose FAT is too small for its data area.
 
 The volume holds:
   README.TXT  — multi-line text read and logged by the fs server
   VERSION.TXT — a one-line version stamp
-  DATA.BIN    — 3000 raw bytes where byte i == i % 251 (chain of 3 clusters)
+  DATA.BIN    — 3000 raw bytes where byte i == i % 251 (two 2 KiB clusters)
   VISIT.LOG   — empty file; the fs server appends a line on every boot
                 (a cluster allocation + FAT flush + verify cycle)
 
@@ -19,13 +21,18 @@ import sys
 
 TOTAL_SECTORS = 4096
 RESERVED = 1
-FAT_SECTORS = 2
+FAT_SECTORS = 4
 FATS = 1
 ROOT_ENTRIES = 64
 SPC = 4  # sectors per cluster
 SECTOR = 512
 ROOT_SECTORS = ROOT_ENTRIES * 32 // SECTOR
 DATA_BASE = RESERVED + FATS * FAT_SECTORS + ROOT_SECTORS
+TOTAL_CLUSTERS = (TOTAL_SECTORS - DATA_BASE) // SPC
+
+# The FAT cache and mount validator require entries 0..=total_clusters+1.
+assert FAT_SECTORS * SECTOR // 2 >= TOTAL_CLUSTERS + 2
+assert DATA_BASE + TOTAL_CLUSTERS * SPC <= TOTAL_SECTORS
 
 
 def checksum(img):
@@ -64,7 +71,7 @@ def main():
     img[0x1FF] = 0xAA
 
     # ── FAT (one copy) + files ──────────────────────────────────────────────
-    fat = bytearray(2 * 2048)  # 2048 entries
+    fat = bytearray(FAT_SECTORS * SECTOR)
     next_cluster = 2
 
     def alloc(data: bytes) -> int:
@@ -115,8 +122,10 @@ def main():
     for i, e in enumerate(entries):
         root[i * 32:(i + 1) * 32] = e
 
-    img[RESERVED * SECTOR: (RESERVED + FAT_SECTORS) * SECTOR] = fat[:FAT_SECTORS * SECTOR]
-    img[3 * SECTOR: (3 + ROOT_SECTORS) * SECTOR] = root
+    img[RESERVED * SECTOR: (RESERVED + FAT_SECTORS) * SECTOR] = fat
+    root_sector = RESERVED + FATS * FAT_SECTORS
+    assert root_sector == DATA_BASE - ROOT_SECTORS
+    img[root_sector * SECTOR: (root_sector + ROOT_SECTORS) * SECTOR] = root
 
     with open(out, "wb") as f:
         f.write(img)

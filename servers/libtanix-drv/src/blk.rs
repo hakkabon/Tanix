@@ -84,8 +84,9 @@ impl VirtioBlk {
             return None;
         }
 
-        let q = Vring::new()?;
-        if dev.setup_queue(QUEUE, &q) == 0 {
+        let mut q = Vring::new()?;
+        if dev.setup_queue(QUEUE, &mut q) < SLOT_STATUS + 1 {
+            dev.fail("virtio-blk: queue too small");
             return None;
         }
 
@@ -126,11 +127,13 @@ impl VirtioBlk {
         })
     }
 
-    /// Issue `read` / `write` of `n` sectors (1..=8) at `sector` and wait
-    /// for completion.  The data buffer must be `[data_base, data_base+4KiB)`
+    /// Issue `read` / `write` of `len` bytes at `sector` and wait for
+    /// completion.  The data buffer must be `[data_base, data_base+4KiB)`
     /// — it is what the device DMA-touches.
-    fn rw(&mut self, write: bool, sector: u64, n: u32, len: usize) -> bool {
-        let _ = n;
+    fn rw(&mut self, write: bool, sector: u64, len: usize) -> bool {
+        if len == 0 || len > DATA_BYTES {
+            return false;
+        }
 
         // Zero the header, then fill the request.
         let header = self.header_base as *mut BlkReq;
@@ -148,28 +151,34 @@ impl VirtioBlk {
             ptr::write_volatile((self.header_base + 512) as *mut u8, 0xFF);
         }
 
-        // Chain: header → data → status.
-        self.q.write_desc(
-            SLOT_HEADER,
-            self.header_base,
-            core::mem::size_of::<BlkReq>() as u32,
-            DESC_NEXT,
-            SLOT_DATA,
-        );
-        self.q.write_desc(
-            SLOT_DATA,
-            self.data_base,
-            len as u32, // bytes the device transfers
-            if write {
-                DESC_NEXT
-            } else {
-                DESC_NEXT | DESC_WRITE
-            },
-            SLOT_STATUS,
-        );
-        self.q
-            .write_desc(SLOT_STATUS, self.header_base + 512, 1, DESC_WRITE, 0);
-        self.q.publish(SLOT_HEADER);
+        // Chain: header → data → status.  Every descriptor write is
+        // bounds-checked against the negotiated queue size; refuse to
+        // publish a partial chain.
+        let chain_ok =
+            self.q.write_desc(
+                SLOT_HEADER,
+                self.header_base,
+                core::mem::size_of::<BlkReq>() as u32,
+                DESC_NEXT,
+                SLOT_DATA,
+            ) && self.q.write_desc(
+                SLOT_DATA,
+                self.data_base,
+                len as u32, // bytes the device transfers
+                if write {
+                    DESC_NEXT
+                } else {
+                    DESC_NEXT | DESC_WRITE
+                },
+                SLOT_STATUS,
+            ) && self
+                .q
+                .write_desc(SLOT_STATUS, self.header_base + 512, 1, DESC_WRITE, 0)
+                && self.q.publish(SLOT_HEADER);
+        if !chain_ok {
+            sys::log(1, "virtio-blk: invalid descriptor chain");
+            return false;
+        }
 
         // Phase 16: clean the descriptors + buffers before the device reads
         // them, and after the device writes them (poll below).
@@ -230,7 +239,13 @@ impl VirtioBlk {
         if n == 0 || n > MAX_SECTORS || buf.len() < n as usize * SECTOR_SIZE {
             return false;
         }
-        if !self.rw(false, sector, n, n as usize * SECTOR_SIZE) {
+        let Some(end) = sector.checked_add(n as u64) else {
+            return false;
+        };
+        if end > self.capacity_sectors {
+            return false;
+        }
+        if !self.rw(false, sector, n as usize * SECTOR_SIZE) {
             return false;
         }
         unsafe {
@@ -248,6 +263,12 @@ impl VirtioBlk {
         if n == 0 || n > MAX_SECTORS || buf.len() < n as usize * SECTOR_SIZE {
             return false;
         }
+        let Some(end) = sector.checked_add(n as u64) else {
+            return false;
+        };
+        if end > self.capacity_sectors {
+            return false;
+        }
         unsafe {
             ptr::copy_nonoverlapping(
                 buf.as_ptr(),
@@ -255,6 +276,6 @@ impl VirtioBlk {
                 n as usize * SECTOR_SIZE,
             );
         }
-        self.rw(true, sector, n, n as usize * SECTOR_SIZE)
+        self.rw(true, sector, n as usize * SECTOR_SIZE)
     }
 }

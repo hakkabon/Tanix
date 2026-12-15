@@ -94,10 +94,16 @@ impl VirtioNet {
             sys::log(1, "virtio-net: buffer alloc failed");
             return None;
         }
-        let rx = Vring::new()?;
-        let tx = Vring::new()?;
+        let mut rx = Vring::new()?;
+        let mut tx = Vring::new()?;
 
-        if dev.setup_queue(QUEUE_RX, &rx) == 0 || dev.setup_queue(QUEUE_TX, &tx) == 0 {
+        let rx_size = dev.setup_queue(QUEUE_RX, &mut rx);
+        let tx_size = dev.setup_queue(QUEUE_TX, &mut tx);
+        // RX uses slots 0..RX_COUNT-1 and TX uses TX_SLOT, so the queue
+        // must have at least TX_SLOT+1 descriptors.  (A device offering a
+        // 32-entry queue cannot hold our fixed layout.)
+        if rx_size < TX_SLOT + 1 || tx_size < TX_SLOT + 1 {
+            dev.fail("virtio-net: queue too small");
             return None;
         }
 
@@ -114,8 +120,17 @@ impl VirtioNet {
 
         // Arm every RX slot and hand the whole pool to the device.
         for i in 0..RX_COUNT {
-            net.rx.write_desc(i, net.rx_base + i as u64 * RX_BUF_SIZE as u64, RX_BUF_SIZE as u32, DESC_WRITE, 0);
-            net.rx.publish(i);
+            if !net.rx.write_desc(
+                i,
+                net.rx_base + i as u64 * RX_BUF_SIZE as u64,
+                RX_BUF_SIZE as u32,
+                DESC_WRITE,
+                0,
+            ) || !net.rx.publish(i)
+            {
+                sys::log(1, "virtio-net: RX descriptor setup failed");
+                return None;
+            }
         }
 
         // The device only starts processing the avail ring once it is in
@@ -160,13 +175,30 @@ impl VirtioNet {
         // barrier there).
         sys::cache_sync();
         for (id, len) in used[..n].iter() {
+            // Only arm slots that belong to the RX pool; a device that
+            // returns an id outside RX_COUNT must not index past the
+            // buffer allocation when we compute its address.
+            if *id >= RX_COUNT {
+                continue;
+            }
             // Re-arm the slot regardless of how we consume it below.
-            self.rx.write_desc(*id, self.rx_base + *id as u64 * RX_BUF_SIZE as u64, RX_BUF_SIZE as u32, DESC_WRITE, 0);
-            self.rx.publish(*id);
+            if !self.rx.write_desc(
+                *id,
+                self.rx_base + *id as u64 * RX_BUF_SIZE as u64,
+                RX_BUF_SIZE as u32,
+                DESC_WRITE,
+                0,
+            ) || !self.rx.publish(*id)
+            {
+                continue;
+            }
             self.dev.notify(QUEUE_RX);
 
             let payload = *len as usize;
-            if payload <= NET_HDR_SIZE || payload - NET_HDR_SIZE > buf.len() {
+            if payload <= NET_HDR_SIZE
+                || payload > RX_BUF_SIZE
+                || payload - NET_HDR_SIZE > buf.len()
+            {
                 continue;
             }
             let src = (self.rx_base + *id as u64 * RX_BUF_SIZE as u64) as *const u8;
@@ -179,7 +211,7 @@ impl VirtioNet {
 
     /// Transmit one ethernet frame.  Fails if a TX is still in flight.
     pub fn send(&mut self, frame: &[u8]) -> bool {
-        if !self.tx_done || frame.len() > TX_BUF_SIZE - NET_HDR_SIZE {
+        if !self.tx_done || frame.len() > TX_BUF_SIZE - NET_HDR_SIZE || TX_SLOT >= self.tx.size() {
             return false;
         }
         let buf = self.tx_base as *mut u8;
@@ -188,8 +220,13 @@ impl VirtioNet {
             ptr::copy_nonoverlapping(frame.as_ptr(), buf.add(NET_HDR_SIZE), frame.len());
         }
         let total = NET_HDR_SIZE + frame.len();
-        self.tx.write_desc(TX_SLOT, self.tx_base, total as u32, 0, 0);
-        self.tx.publish(TX_SLOT);
+        if !self
+            .tx
+            .write_desc(TX_SLOT, self.tx_base, total as u32, 0, 0)
+            || !self.tx.publish(TX_SLOT)
+        {
+            return false;
+        }
         // Phase 16: clean the CPU's writes to the frame + descriptor before
         // the device DMA-reads them (see SYS_CACHE_SYNC).
         sys::cache_sync();

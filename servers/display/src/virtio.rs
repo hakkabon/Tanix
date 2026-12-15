@@ -105,8 +105,9 @@ const VRING_SIZE: usize = 2 * 4096;
 /// A virtqueue in its two-frame backing region.
 pub struct VirtQueue {
     base: u64,
-    /// How far the driver has consumed the used ring.
-    used_tail: usize,
+    /// How far the driver has consumed the used ring.  Kept as a u16 to
+    /// match the 16-bit used-ring index (wraps after 65536 completions).
+    used_tail: u16,
     /// Next free descriptor slot.  Advances by the chain length of each
     /// submission — it is NOT `avail_idx`: two submissions sharing the
     /// same desc slot would let the device read an overwritten chain.
@@ -126,9 +127,12 @@ impl VirtQueue {
         unsafe {
             core::ptr::write_bytes(vring, 0, VRING_SIZE);
         }
-        Some(Self { base, used_tail: 0, desc_head: 0 })
+        Some(Self {
+            base,
+            used_tail: 0,
+            desc_head: 0,
+        })
     }
-
 }
 
 fn vring_at(base: u64) -> &'static mut Vring {
@@ -245,23 +249,36 @@ impl Device {
 
     /// Bring the device to DRIVER_OK (live).
     pub fn driver_ok(&self) {
-        write32(self.base, REG_STATUS, STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_DRIVER_OK);
+        write32(
+            self.base,
+            REG_STATUS,
+            STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_DRIVER_OK,
+        );
     }
 
     /// Set up queue `queue_idx` in the given vring.  Returns the size.
+    ///
+    /// The vring layout is fixed at `QUEUE_SIZE` descriptors, so a device
+    /// whose maximum queue size is smaller cannot be used with this
+    /// driver; larger capacities are capped to `QUEUE_SIZE` and the
+    /// negotiated value must be a power of two.
     pub fn setup_queue(&self, queue_idx: u32, queue: &mut VirtQueue) -> Option<u32> {
+        if queue.base == 0 {
+            return None;
+        }
         write32(self.base, REG_GUEST_PAGE_SIZE, 4096);
         write32(self.base, REG_QUEUE_SEL, queue_idx);
         let max = read32(self.base, REG_QUEUE_NUM_MAX);
-        if max == 0 {
+        if max < QUEUE_SIZE as u32 || !max.is_power_of_two() {
             let mut buf = tanix_libsys::fmt::StrBuf::new();
             buf.push_str("virtio: queue ");
             buf.push_dec32(queue_idx);
-            buf.push_str(" num_max=0");
+            buf.push_str(" unusable num_max=");
+            buf.push_dec32(max);
             sys::log(1, buf.as_str());
             return None;
         }
-        let n = max.min(QUEUE_SIZE as u32);
+        let n = QUEUE_SIZE as u32;
         write32(self.base, REG_QUEUE_NUM, n);
         write32(self.base, REG_QUEUE_ALIGN, VRING_ALIGN as u32);
         write32(self.base, REG_QUEUE_PFN, (queue.base >> 12) as u32);
@@ -276,15 +293,29 @@ impl Device {
     /// device interrupts, acknowledges it, then drains the used ring until
     /// the chain's head descriptor is returned.  Returns the length the
     /// device wrote into `response`.
-    pub fn submit(
-        &self,
-        queue: &mut VirtQueue,
-        request: &[&[u8]],
-        response: &mut [u8],
-    ) -> u32 {
-        debug_assert!(request.len() < QUEUE_SIZE);
+    pub fn submit(&self, queue: &mut VirtQueue, request: &[&[u8]], response: &mut [u8]) -> u32 {
+        // One descriptor per request buffer plus the response descriptor
+        // must fit in the fixed-size descriptor table.
+        if request.len() + 1 > QUEUE_SIZE || response.len() > u32::MAX as usize {
+            sys::log(1, "virtio: invalid request chain");
+            return 0;
+        }
+        for buf in request {
+            if buf.len() > u32::MAX as usize {
+                sys::log(1, "virtio: request buffer too large");
+                return 0;
+            }
+        }
+
         let vring = vring_at(queue.base);
-        let idx = vring.avail_idx as usize;
+        let avail_idx = vring.avail_idx;
+        let used_idx = unsafe { ptr::read_volatile(&vring.used_idx) };
+        core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
+        if avail_idx.wrapping_sub(used_idx) as usize >= QUEUE_SIZE {
+            sys::log(1, "virtio: avail ring full");
+            return 0;
+        }
+        let idx = avail_idx as usize;
         let head = queue.desc_head;
 
         // Chain: request buffers (READ, DESC_NEXT) → response (WRITE).
@@ -310,7 +341,7 @@ impl Device {
         // Publish the head descriptor in the avail ring.
         vring.avail_ring[idx % QUEUE_SIZE] = head as u16;
         core::sync::atomic::fence(core::sync::atomic::Ordering::Release);
-        vring.avail_idx = vring.avail_idx.wrapping_add(1);
+        vring.avail_idx = avail_idx.wrapping_add(1);
 
         // Kick.
         write32(self.base, REG_QUEUE_NOTIFY, 0);
@@ -330,13 +361,16 @@ impl Device {
         // can handle the failure rather than hanging forever.
         const MAX_POLL_ROUNDS: u32 = 4_000_000;
         let mut rounds = 0u32;
-        let mut used_tail = queue.used_tail; // copy before vring borrow
+        let mut used_tail = queue.used_tail;
         loop {
-            let used_idx = unsafe { ptr::read_volatile(&vring.used_idx) } as usize;
+            let used_idx = unsafe { ptr::read_volatile(&vring.used_idx) };
             core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
-            while used_tail < used_idx {
-                let elem = &vring.used_ring[used_tail % QUEUE_SIZE];
-                used_tail += 1;
+            while used_tail != used_idx {
+                let elem = &vring.used_ring[(used_tail as usize) % QUEUE_SIZE];
+                used_tail = used_tail.wrapping_add(1);
+                if elem.id as usize >= QUEUE_SIZE {
+                    continue;
+                }
                 if elem.id as usize == head {
                     queue.used_tail = used_tail;
                     return elem.len;
@@ -366,10 +400,15 @@ impl Device {
         len: u32,
         count: usize,
     ) -> usize {
+        if count == 0 || count > QUEUE_SIZE || len == 0 || base.is_null() {
+            return 0;
+        }
         let vring = vring_at(queue.base);
-        let used_idx = unsafe { ptr::read_volatile(&vring.used_idx) } as usize;
-        let avail_idx = vring.avail_idx as usize;
-        if avail_idx - used_idx + count > QUEUE_SIZE {
+        let used_idx = unsafe { ptr::read_volatile(&vring.used_idx) };
+        core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
+        let avail_idx = vring.avail_idx;
+        let outstanding = avail_idx.wrapping_sub(used_idx) as usize;
+        if outstanding + count > QUEUE_SIZE {
             return 0;
         }
         for i in 0..count {
@@ -380,11 +419,11 @@ impl Device {
                 flags: DESC_WRITE,
                 next: 0,
             };
-            vring.avail_ring[(avail_idx + i) % QUEUE_SIZE] = slot as u16;
+            vring.avail_ring[(avail_idx as usize + i) % QUEUE_SIZE] = slot as u16;
         }
         queue.desc_head = (queue.desc_head + count) % QUEUE_SIZE;
         core::sync::atomic::fence(core::sync::atomic::Ordering::Release);
-        vring.avail_idx = (avail_idx + count) as u16;
+        vring.avail_idx = avail_idx.wrapping_add(count as u16);
         write32(self.base, REG_QUEUE_NOTIFY, 0);
         count
     }
@@ -393,13 +432,16 @@ impl Device {
     /// oldest first.  Returns how many entries were written.
     pub fn drain_used(&self, queue: &mut VirtQueue, out: &mut [(u16, u32)]) -> usize {
         let vring = vring_at(queue.base);
-        let used_idx = unsafe { ptr::read_volatile(&vring.used_idx) } as usize;
+        let used_idx = unsafe { ptr::read_volatile(&vring.used_idx) };
         core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
         let mut n = 0;
-        while queue.used_tail < used_idx && n < out.len() {
-            let elem = &vring.used_ring[queue.used_tail % QUEUE_SIZE];
+        while queue.used_tail != used_idx && n < out.len() {
+            let elem = &vring.used_ring[(queue.used_tail as usize) % QUEUE_SIZE];
+            queue.used_tail = queue.used_tail.wrapping_add(1);
+            if elem.id as usize >= QUEUE_SIZE {
+                continue;
+            }
             out[n] = (elem.id as u16, elem.len);
-            queue.used_tail += 1;
             n += 1;
         }
         n

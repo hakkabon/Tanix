@@ -19,6 +19,11 @@
 //! then a Release fence, then `avail_idx` published; used entries are read
 //! with an Acquire fence.
 //!
+//! The device may negotiate a smaller queue than `QUEUE_SIZE`; every
+//! index into the rings is taken modulo the negotiated `size`, and
+//! descriptor/used-ring ids outside it are rejected (or dropped) rather
+//! than used as raw array offsets.
+//!
 //! The rings live in frames allocated with `SYS_ALLOC_FRAMES` (identity
 //! mapped, directly dereferenceable).
 
@@ -26,7 +31,7 @@ use core::ptr;
 
 use tanix_libsys::sys;
 
-/// Number of descriptor slots per vring (power of two).
+/// Maximum number of descriptor slots per vring (power of two).
 pub const QUEUE_SIZE: u16 = 64;
 
 /// Descriptor flags.
@@ -59,6 +64,9 @@ pub struct Vring {
     pub used_base: u64,
     /// How far the driver has consumed the used ring.
     used_tail: u16,
+    /// Queue size accepted by the device (2..=QUEUE_SIZE, power of two).
+    /// Ring indices are reduced modulo this value.
+    size: u16,
 }
 
 impl Vring {
@@ -76,7 +84,25 @@ impl Vring {
             avail_base: base + 0x1000,
             used_base: base + 0x2000,
             used_tail: 0,
+            size: QUEUE_SIZE,
         })
+    }
+
+    /// The queue size negotiated with the device.
+    #[inline]
+    pub fn size(&self) -> u16 {
+        self.size
+    }
+
+    /// Adopt the queue size the device accepted.  The backing frames are
+    /// sized for `QUEUE_SIZE`; a smaller power-of-two size is legal, a
+    /// larger or non-power-of-two one is not.
+    pub(crate) fn set_size(&mut self, size: u16) -> bool {
+        if !(2..=QUEUE_SIZE).contains(&size) || !size.is_power_of_two() {
+            return false;
+        }
+        self.size = size;
+        true
     }
 
     #[inline]
@@ -104,23 +130,45 @@ impl Vring {
         (self.used_base + 4) as *mut UsedElem
     }
 
-    /// Write a descriptor entry.  `slot` must be < QUEUE_SIZE.
-    pub fn write_desc(&mut self, slot: u16, addr: u64, len: u32, flags: u16, next: u16) {
-        unsafe {
-            ptr::write_volatile(self.descs().add(slot as usize), Desc { addr, len, flags, next });
+    /// Write a descriptor entry.  Returns false when `slot` is outside
+    /// the negotiated queue, or when a `DESC_NEXT` link points outside it
+    /// or back at the same slot.
+    pub fn write_desc(&mut self, slot: u16, addr: u64, len: u32, flags: u16, next: u16) -> bool {
+        if slot >= self.size {
+            return false;
         }
+        if flags & DESC_NEXT != 0 && (next >= self.size || next == slot) {
+            return false;
+        }
+        unsafe {
+            ptr::write_volatile(
+                self.descs().add(slot as usize),
+                Desc {
+                    addr,
+                    len,
+                    flags,
+                    next,
+                },
+            );
+        }
+        true
     }
 
-    /// Publish a chain head in the avail ring (Release order).
-    pub fn publish(&mut self, head: u16) {
+    /// Publish a chain head in the avail ring (Release order).  Returns
+    /// false when `head` is outside the negotiated queue.
+    pub fn publish(&mut self, head: u16) -> bool {
+        if head >= self.size {
+            return false;
+        }
         let idx = unsafe { ptr::read_volatile(self.avail_idx_ptr()) };
         unsafe {
-            ptr::write_volatile(self.avail_ring().add((idx % QUEUE_SIZE) as usize), head);
+            ptr::write_volatile(self.avail_ring().add((idx % self.size) as usize), head);
         }
         core::sync::atomic::fence(core::sync::atomic::Ordering::Release);
         unsafe {
             ptr::write_volatile(self.avail_idx_ptr(), idx.wrapping_add(1));
         }
+        true
     }
 
     /// Read the device's current used index (Acquire order).
@@ -132,18 +180,28 @@ impl Vring {
 
     /// True if the device has returned at least one entry.
     pub fn has_used(&self) -> bool {
-        (self.used_idx() as usize).wrapping_sub(self.used_tail as usize) > 0
+        self.used_idx() != self.used_tail
     }
 
     /// Pop the oldest returned entry `(descriptor id, len)`.
+    ///
+    /// Entries whose id is outside the negotiated queue are discarded:
+    /// the device is misbehaving, and returning the id would let callers
+    /// use it as an unchecked array offset.
     pub fn pop_used(&mut self) -> Option<(u16, u32)> {
         let used = self.used_idx();
-        if (used as usize).wrapping_sub(self.used_tail as usize) == 0 {
-            return None;
+        let mut pending = used.wrapping_sub(self.used_tail).min(self.size);
+        while pending != 0 {
+            let e = unsafe {
+                ptr::read_volatile(self.used_ring().add((self.used_tail % self.size) as usize))
+            };
+            self.used_tail = self.used_tail.wrapping_add(1);
+            pending -= 1;
+            if e.id < self.size as u32 {
+                return Some((e.id as u16, e.len));
+            }
         }
-        let e = unsafe { ptr::read_volatile(self.used_ring().add((self.used_tail % QUEUE_SIZE) as usize)) };
-        self.used_tail = self.used_tail.wrapping_add(1);
-        Some((e.id as u16, e.len))
+        None
     }
 
     /// Drain every returned entry into `out`; returns the count.

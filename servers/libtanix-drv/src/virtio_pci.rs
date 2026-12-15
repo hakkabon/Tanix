@@ -40,6 +40,7 @@ const C_DEVICE_FEATURE_SEL: usize = 0x00;
 const C_DEVICE_FEATURE: usize = 0x04;
 const C_DRIVER_FEATURE_SEL: usize = 0x08;
 const C_DRIVER_FEATURE: usize = 0x0C;
+const C_NUM_QUEUES: usize = 0x12;
 const C_DEVICE_STATUS: usize = 0x14;
 const C_QUEUE_SELECT: usize = 0x16;
 const C_QUEUE_SIZE: usize = 0x18;
@@ -61,6 +62,8 @@ pub struct VirtioPci {
     pub irq: u32,
     /// Bytes per queue slot in the notify region.
     pub notify_mult: u32,
+    /// Size of the notify capability region (0 when the cap omitted it).
+    notify_size: usize,
 }
 
 impl VirtioPci {
@@ -75,7 +78,13 @@ impl VirtioPci {
         let irq = pci::intx_irq(bdf);
 
         // Collect the virtio capabilities.
-        let mut caps = [VirtioCap { cfg_type: 0, bar: 0, offset: 0, size: 0, notify_mult: 0 }; 8];
+        let mut caps = [VirtioCap {
+            cfg_type: 0,
+            bar: 0,
+            offset: 0,
+            size: 0,
+            notify_mult: 0,
+        }; 8];
         let n = pci::virtio_caps(bdf, &mut caps);
         if n == 0 {
             sys::log(1, "virtio-pci: no VNDR caps");
@@ -101,7 +110,7 @@ impl VirtioPci {
             if cap.cfg_type == pci::CAP_CFG_PCI || bar_idx >= 6 {
                 continue;
             }
-            let end = cap.offset as usize + cap.size as usize;
+            let end = (cap.offset as usize).checked_add(cap.size as usize)?;
             if end > bar_span[bar_idx] {
                 bar_span[bar_idx] = end;
             }
@@ -114,7 +123,12 @@ impl VirtioPci {
             if mapped_bars[bar_idx] == 0 {
                 let mut base = pci::bar(bdf, bar_idx);
                 if base == 0 {
-                    window -= bar_span[bar_idx] as u64;
+                    let span = bar_span[bar_idx] as u64;
+                    if span > window {
+                        sys::log(1, "virtio-pci: BAR span exceeds PCI window");
+                        return None;
+                    }
+                    window -= span;
                     pci::assign_bar(bdf, bar_idx, window);
                     base = pci::bar(bdf, bar_idx);
                 }
@@ -136,10 +150,15 @@ impl VirtioPci {
         let mut common = 0usize;
         let mut notify = 0usize;
         let mut notify_mult = 4u32;
+        let mut notify_size = 0usize;
         let mut isr = 0usize;
         let mut device_cfg = 0usize;
         for cap in &caps[..n] {
-            let bar_base = mapped_bars[cap.bar as usize];
+            let bar_idx = cap.bar as usize;
+            if bar_idx >= mapped_bars.len() {
+                continue;
+            }
+            let bar_base = mapped_bars[bar_idx];
             if bar_base == 0 {
                 continue;
             }
@@ -154,6 +173,7 @@ impl VirtioPci {
                     if cap.notify_mult != 0 {
                         notify_mult = cap.notify_mult;
                     }
+                    notify_size = cap.size as usize;
                 }
                 pci::CAP_CFG_ISR => isr = region,
                 pci::CAP_CFG_DEVICE => device_cfg = region,
@@ -179,7 +199,16 @@ impl VirtioPci {
             sys::log(0, s.as_str());
         }
 
-        let dev = VirtioPci { bdf, common, notify, isr, device_cfg, irq, notify_mult };
+        let dev = VirtioPci {
+            bdf,
+            common,
+            notify,
+            isr,
+            device_cfg,
+            irq,
+            notify_mult,
+            notify_size,
+        };
         Some(dev)
     }
 
@@ -264,18 +293,53 @@ impl VirtioPci {
 
     /// Enable queue `idx` backed by `ring`; returns the queue size the
     /// device accepted (0 = failure).
-    pub fn setup_queue(&self, idx: u16, ring: &Vring) -> u16 {
+    ///
+    /// The device's maximum size is validated first, the requested size is
+    /// capped at the vring's allocated capacity, and the value read back
+    /// after enable must match exactly.  A device that silently changes
+    /// the size would make the driver's `size`-relative indexing disagree
+    /// with the device's ring layout.
+    pub fn setup_queue(&self, idx: u16, ring: &mut Vring) -> u16 {
+        let num_queues = self.rd16(C_NUM_QUEUES);
+        if num_queues == 0 || idx >= num_queues {
+            sys::log(1, "virtio-pci: queue index out of range");
+            return 0;
+        }
+
         self.wr16(C_QUEUE_SELECT, idx);
-        let size = self.rd16(C_QUEUE_SIZE); // capacity; write our size
-        let n = size.min(crate::vring::QUEUE_SIZE);
+        let capacity = self.rd16(C_QUEUE_SIZE);
+        if capacity < 2 || !capacity.is_power_of_two() {
+            sys::log(1, "virtio-pci: invalid queue capacity");
+            return 0;
+        }
+        let n = capacity.min(crate::vring::QUEUE_SIZE);
         self.wr16(C_QUEUE_SIZE, n);
+
+        // The backing frames are page-aligned; check the alignment the
+        // spec requires for each ring anyway so a future allocator change
+        // cannot silently produce an unusable queue.
+        if ring.desc_base == 0
+            || ring.avail_base == 0
+            || ring.used_base == 0
+            || ring.desc_base & 0xF != 0
+            || ring.avail_base & 0x1 != 0
+            || ring.used_base & 0x3 != 0
+        {
+            sys::log(1, "virtio-pci: misaligned vring");
+            return 0;
+        }
         self.wr64(C_QUEUE_DESC, ring.desc_base);
         self.wr64(C_QUEUE_DRIVER, ring.avail_base);
         self.wr64(C_QUEUE_DEVICE, ring.used_base);
         self.wr16(C_QUEUE_ENABLE, 1);
+
         let got = self.rd16(C_QUEUE_SIZE);
-        if got == 0 {
-            sys::log(1, "virtio-pci: queue enable failed");
+        if got != n
+            || got > crate::vring::QUEUE_SIZE
+            || !got.is_power_of_two()
+            || !ring.set_size(got)
+        {
+            sys::log(1, "virtio-pci: queue size mismatch");
             return 0;
         }
         got
@@ -290,11 +354,19 @@ impl VirtioPci {
     /// Note: this writes the *notify* region directly — the `wr16` helpers
     /// all target the common-config region (they fold in `self.common`).
     pub fn notify(&self, idx: u16) {
-        unsafe { ptr::write_volatile(self.notify_offset(idx) as *mut u16, idx) }
+        let Some(off) = self.notify_offset(idx) else {
+            return;
+        };
+        unsafe { ptr::write_volatile(off as *mut u16, idx) }
     }
 
-    fn notify_offset(&self, idx: u16) -> usize {
-        self.notify + idx as usize * self.notify_mult as usize
+    fn notify_offset(&self, idx: u16) -> Option<usize> {
+        let stride = (idx as usize).checked_mul(self.notify_mult as usize)?;
+        let off = self.notify.checked_add(stride)?;
+        if self.notify_size != 0 && stride + 2 > self.notify_size {
+            return None;
+        }
+        Some(off)
     }
 
     /// Read-and-clear the ISR status (deasserts the INTx line).  Returns
