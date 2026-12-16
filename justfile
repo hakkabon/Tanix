@@ -13,11 +13,11 @@ default: kernel
 
 # Build the Zephyr-stub guest binary (must be done before kernel-embed)
 zephyr-stub:
-    cargo build --package {{STUB_PKG}} --target {{TARGET}}
+    cargo build --locked --package {{STUB_PKG}} --target {{TARGET}}
 
 # Build the Zephyr-stub in release mode
 zephyr-stub-release:
-    cargo build --package {{STUB_PKG}} --target {{TARGET}} --release
+    cargo build --locked --package {{STUB_PKG}} --target {{TARGET}} --release
 
 # Build every userspace server binary embedded by an `embed-servers` kernel.
 # The kernel's include_bytes! list covers all of them regardless of which
@@ -25,78 +25,78 @@ zephyr-stub-release:
 # any `embed-servers` kernel target.  Guest images are built separately (they
 # link at base 0 and are loaded into guest RAM at runtime).
 servers:
-    cargo build --workspace --target {{TARGET}} \
+    cargo build --locked --workspace --target {{TARGET}} \
         --exclude {{KERNEL_PKG}} --exclude {{STUB_PKG}} --exclude {{RTOS_PKG}}
 
 # Build the Phase-5 display stack (display server + Iced-style UI lib + demo)
 servers-ui: servers
-    cargo build --package tanix-libtanix-ui --package tanix-display \
+    cargo build --locked --package tanix-libtanix-ui --package tanix-display \
         --package tanix-ui-demo --target {{TARGET}}
 
 # Build the Phase-4 server binaries + the Phase-7 hog demo
 servers-phase7: servers
-    cargo build --package tanix-hog --target {{TARGET}}
+    cargo build --locked --package tanix-hog --target {{TARGET}}
 
 # Build the Phase-8 window stack (all server binaries up to and incl. hog)
 servers-phase8: servers-ui servers-phase7
-    cargo build --package tanix-wm --package tanix-counter \
+    cargo build --locked --package tanix-wm --package tanix-counter \
         --package tanix-clock --target {{TARGET}}
 
 # Build the Phase-9 desktop stack (adds ramfs + shell to the Phase-8 set)
 servers-phase9: servers-phase8
-    cargo build --package tanix-ramfs --package tanix-shell --target {{TARGET}}
+    cargo build --locked --package tanix-ramfs --package tanix-shell --target {{TARGET}}
 
 # Build the Phase-10 network stack (driver library + net server)
 servers-phase10: servers-phase9
-    cargo build --package tanix-libdrv --package tanix-net --target {{TARGET}}
+    cargo build --locked --package tanix-libdrv --package tanix-net --target {{TARGET}}
 
 # Build the Phase-17 secure-services demo server
 servers-phase17: servers-phase10
-    cargo build --package tanix-sec --target {{TARGET}}
+    cargo build --locked --package tanix-sec --target {{TARGET}}
 
 # Build the kernel with all Phase-9 servers embedded
 kernel-phase9: servers-phase9
-    cargo build --package {{KERNEL_PKG}} --target {{TARGET}} \
+    cargo build --locked --package {{KERNEL_PKG}} --target {{TARGET}} \
         --features embed-servers
 
 # Build the kernel with all Phase-10 servers embedded
 kernel-phase10: servers-phase10
-    cargo build --package {{KERNEL_PKG}} --target {{TARGET}} \
+    cargo build --locked --package {{KERNEL_PKG}} --target {{TARGET}} \
         --features embed-servers
 
 # Build the kernel with the Phase-4 server binaries embedded
 kernel-phase4: servers
-    cargo build --package {{KERNEL_PKG}} --target {{TARGET}} \
+    cargo build --locked --package {{KERNEL_PKG}} --target {{TARGET}} \
         --features embed-servers
 
 # Build the kernel with the Phase-4 servers + Phase-5 display stack embedded
 kernel-phase5: servers-ui
-    cargo build --package {{KERNEL_PKG}} --target {{TARGET}} \
+    cargo build --locked --package {{KERNEL_PKG}} --target {{TARGET}} \
         --features embed-servers
 
 # Build the kernel with the Phase-5 display stack + Phase-7 scheduler embedded
 kernel-phase7: servers-ui servers-phase7
-    cargo build --package {{KERNEL_PKG}} --target {{TARGET}} \
+    cargo build --locked --package {{KERNEL_PKG}} --target {{TARGET}} \
         --features embed-servers
 
 # Build the kernel (debug, stub embedded as fallback WFI loop)
 kernel:
-    cargo build --package {{KERNEL_PKG}} --target {{TARGET}}
+    cargo build --locked --package {{KERNEL_PKG}} --target {{TARGET}}
 
 # Build the kernel with the real Zephyr-stub embedded
 # Run `just zephyr-stub` first to produce the stub binary.
 kernel-embed: zephyr-stub
-    cargo build --package {{KERNEL_PKG}} --target {{TARGET}} \
+    cargo build --locked --package {{KERNEL_PKG}} --target {{TARGET}} \
         --features embed-zephyr-stub
 
 # Build both in release mode with the stub embedded
 release: zephyr-stub-release
-    cargo build --package {{KERNEL_PKG}} --target {{TARGET}} \
+    cargo build --locked --package {{KERNEL_PKG}} --target {{TARGET}} \
         --release --features embed-zephyr-stub
 
 # Build everything in the workspace
 all:
-    cargo build --target {{TARGET}}
+    cargo build --locked --target {{TARGET}}
 
 # ── Run ───────────────────────────────────────────────────────────────────────
 
@@ -222,11 +222,11 @@ syscall-coverage:
 
 # Build the Phase-11 socket layer (libtanix-net + net server)
 servers-phase11: servers-phase10
-    cargo build --package tanix-libnet --package tanix-net --target {{TARGET}}
+    cargo build --locked --package tanix-libnet --package tanix-net --target {{TARGET}}
 
 # Build the kernel with the Phase-11 socket stack embedded
 kernel-phase11: servers-phase11
-    cargo build --package {{KERNEL_PKG}} --target {{TARGET}} \
+    cargo build --locked --package {{KERNEL_PKG}} --target {{TARGET}} \
         --features embed-servers
 
 # Build with the Phase-11 socket stack embedded and run in QEMU — ARP/ping
@@ -259,7 +259,7 @@ smp-stress: kernel-phase11
 # raw RAM window to clear the sbsa kernel image (kernel
 # `machine_base_shift()` in server.rs must match).
 servers-sbsa:
-    TANIX_LINK_SHIFT=0xFFC2000000 CARGO_TARGET_DIR=target-sbsa cargo build \
+    TANIX_LINK_SHIFT=0xFFC2000000 CARGO_TARGET_DIR=target-sbsa cargo build --locked \
         --package tanix-zephyr-stub --package tanix-libsys \
         --package tanix-init --package tanix-pm --package tanix-mem \
         --package tanix-dev --package tanix-worker \
@@ -276,7 +276,7 @@ servers-sbsa:
 # binaries embedded.  Kernel lands in target-sbsa/ too.
 kernel-sbsa: servers-sbsa
     CARGO_TARGET_DIR=target-sbsa TANIX_SERVER_TARGET_DIR=target-sbsa \
-        cargo build --package {{KERNEL_PKG}} --target {{TARGET}} \
+        cargo build --locked --package {{KERNEL_PKG}} --target {{TARGET}} \
         --features sbsa-ref,embed-servers
 
 # Boot the sbsa-ref kernel in QEMU: EL3 → monitor → EL2 → EL1, TrustZone
@@ -291,17 +291,17 @@ qemu-sbsa: kernel-sbsa
 # Build the RTOS guest binary (base-0 linked, loaded into allocated
 # guest RAM like zephyr-stub — no TANIX_LINK_SHIFT needed).
 rtos-guest:
-    cargo build --package {{RTOS_PKG}} --target {{TARGET}}
+    cargo build --locked --package {{RTOS_PKG}} --target {{TARGET}}
 
 # Build the RTOS guest into the sbsa target dir (for kernel-sbsa-rtos).
 rtos-guest-sbsa:
-    CARGO_TARGET_DIR=target-sbsa cargo build --package {{RTOS_PKG}} --target {{TARGET}}
+    CARGO_TARGET_DIR=target-sbsa cargo build --locked --package {{RTOS_PKG}} --target {{TARGET}}
 
 # sbsa kernel with the real Zephyr stub AND the co-tenant RTOS guest
 # (demo) embedded.
 kernel-sbsa-rtos: servers-sbsa rtos-guest-sbsa
     CARGO_TARGET_DIR=target-sbsa TANIX_SERVER_TARGET_DIR=target-sbsa \
-        cargo build --package {{KERNEL_PKG}} --target {{TARGET}} \
+        cargo build --locked --package {{KERNEL_PKG}} --target {{TARGET}} \
         --features sbsa-ref,embed-servers,embed-zephyr-stub,embed-rtos
 
 # Boot the full Phase-21 demo on the sbsa-ref machine.
@@ -315,11 +315,11 @@ qemu-sbsa-rtos: kernel-sbsa-rtos
 # table).  No embedded servers yet — this is a bare-metal boot probe.
 # Produces: target/aarch64-unknown-none/debug/tanix-kernel
 kernel-qcs6490:
-    cargo build --package {{KERNEL_PKG}} --target {{TARGET}} \
+    cargo build --locked --package {{KERNEL_PKG}} --target {{TARGET}} \
         --features qcs6490
 
 # Build a QCS6490 kernel EFI application image ready for the Dragon Q6A ESP.
-#   1. cargo build  → tanix-kernel ELF
+#   1. cargo build --locked  → tanix-kernel ELF
 #   2. elf2efi.py   → tanix-qcs6490.efi  (PE/COFF AArch64 EFI application)
 #   3. elf2efi.py   → tanix-qcs6490-esp.img  (FAT16 ESP image for dd or CP)
 #

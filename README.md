@@ -307,8 +307,9 @@ like `zephyr-stub`).
 - **`lint`** — `just fmt-check` (rustfmt across the workspace),
   `just check`, `just lint-all` (clippy, whole workspace, warnings as
   errors), and `just test` (host unit tests) on the pinned
-  `nightly-2026-07-01` toolchain. Every cargo invocation in this job
-  passes `--locked`, so a stale `Cargo.lock` fails CI instead of being
+  `nightly-2026-07-01` toolchain. Every cargo invocation in CI — the
+  lint gate and the build recipes invoked by the QEMU jobs — passes
+  `--locked`, so a stale `Cargo.lock` fails the run instead of being
   silently updated; the QEMU jobs depend on this gate.
 - **`virt-phase11-boot`** — builds `kernel-phase11` and boots it under
   QEMU, asserting on serial-console markers that the Minix-style server
