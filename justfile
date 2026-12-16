@@ -54,6 +54,11 @@ servers-phase10: servers-phase9
 servers-phase17: servers-phase10
     cargo build --locked --package tanix-sec --target {{TARGET}}
 
+# Build the kernel with all Phase-8 window-stack servers embedded
+kernel-phase8: servers-phase8
+    cargo build --locked --package {{KERNEL_PKG}} --target {{TARGET}} \
+        --features embed-servers
+
 # Build the kernel with all Phase-9 servers embedded
 kernel-phase9: servers-phase9
     cargo build --locked --package {{KERNEL_PKG}} --target {{TARGET}} \
@@ -177,13 +182,37 @@ debug: kernel
 fmt-check:
     cargo fmt --all -- --check
 
-# Run clippy on the kernel (all warnings are errors)
+# Run clippy on the kernel across every feature set the build recipes use,
+# with warnings as errors.  Separate invocations are required because
+# `sbsa-ref` and `qcs6490` select different machine tables, and the embed
+# features are only compiled when enabled.
 lint:
+    #!/usr/bin/env bash
+    set -euo pipefail
     cargo clippy --locked --package {{KERNEL_PKG}} --target {{TARGET}} -- -D warnings
+    cargo clippy --locked --package {{KERNEL_PKG}} --target {{TARGET}} --features embed-servers -- -D warnings
+    cargo clippy --locked --package {{KERNEL_PKG}} --target {{TARGET}} --features embed-zephyr-stub -- -D warnings
+    cargo clippy --locked --package {{KERNEL_PKG}} --target {{TARGET}} --features sbsa-ref,embed-servers -- -D warnings
+    cargo clippy --locked --package {{KERNEL_PKG}} --target {{TARGET}} --features sbsa-ref,embed-servers,embed-zephyr-stub,embed-rtos -- -D warnings
+    cargo clippy --locked --package {{KERNEL_PKG}} --target {{TARGET}} --features qcs6490 -- -D warnings
+    cargo clippy --locked --package {{KERNEL_PKG}} --target {{TARGET}} --features gunyah -- -D warnings
 
-# Run clippy on the whole workspace
+# Run clippy on the whole workspace, then on every package in isolation so
+# feature unification between workspace members cannot hide warnings.  The
+# kernel is skipped in the loop (`--all-features` mixes the mutually
+# exclusive machine tables); `just lint` covers its feature matrix instead.
 lint-all:
+    #!/usr/bin/env bash
+    set -euo pipefail
     cargo clippy --locked --target {{TARGET}} -- -D warnings
+    for pkg in $(cargo metadata --locked --no-deps --format-version 1 \
+        | python3 -c 'import json, sys; print(*sorted(p["name"] for p in json.load(sys.stdin)["packages"]))'); do
+        if [ "$pkg" = "{{KERNEL_PKG}}" ]; then
+            continue
+        fi
+        cargo clippy --locked --package "$pkg" --target {{TARGET}} --all-features -- -D warnings
+    done
+    "{{just_executable()}}" lint
 
 # Run host unit tests (pure no_std logic crates: CAN codec/state machine,
 # FAT16 parser, scheduler policy/invariants).  These do not need QEMU or

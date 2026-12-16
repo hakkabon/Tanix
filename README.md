@@ -277,7 +277,7 @@ just qemu
 
 # Quality
 just fmt-check  # rustfmt, whole workspace
-just lint-all   # clippy, whole workspace, warnings as errors
+just lint-all   # clippy, workspace + every package, warnings as errors
 just test       # host unit tests (CAN, FAT16, scheduler)
 just check      # cargo check, kernel only
 just ci         # all of the above, in CI order, with --locked
@@ -308,8 +308,9 @@ shift (it's loaded into kernel-allocated guest RAM at runtime, like
 `.github/workflows/ci.yml` runs on every push/PR:
 
 - **`lint`** — `just fmt-check` (rustfmt across the workspace),
-  `just check`, `just lint-all` (clippy, whole workspace, warnings as
-  errors), and `just test` (host unit tests) on the pinned
+  `just check`, `just lint-all` (clippy with warnings as errors across
+  the workspace, every package in isolation, and the kernel's
+  feature matrix), and `just test` (host unit tests) on the pinned
   `nightly-2026-07-01` toolchain. Every cargo invocation in CI — the
   lint gate and the build recipes invoked by the QEMU jobs — passes
   `--locked`, so a stale `Cargo.lock` fails the run instead of being

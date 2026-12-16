@@ -134,7 +134,7 @@ const fn default_machine() -> Machine {
         Machine {
             id: MACHINE_SBSA_REF,
             dram_base: 0x100_0000_0000,
-            dram_size: 1 * 1024 * 1024 * 1024,
+            dram_size: 1024 * 1024 * 1024,
             uart_base: 0x6000_0000,
             secure_uart_base: 0x6003_0000,
             gic_dist_base: 0x4006_0000,

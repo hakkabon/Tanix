@@ -159,7 +159,8 @@ Task-control and frame syscalls are capability-checked in the kernel
 ## Where this is checked
 
 `ci.yml`'s `lint` job runs `just fmt-check`, `just check`, `just
-lint-all` (clippy across the workspace), and `just test` on every
+lint-all` (clippy across the workspace, every package in isolation, and
+the kernel's feature matrix), and `just test` on every
 push/PR, which catches unused-import, dead-code, and formatting drift
 in this table's caller list. Run
 `just syscall-coverage` to regenerate the raw caller list when adding a

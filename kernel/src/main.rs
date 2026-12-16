@@ -593,7 +593,6 @@ fn kmain(dtb: usize) -> ! {
             let gunyah_present = {
                 // Re-probe: detect_backend already called this but we want
                 // to log the raw answer independently of which backend won.
-                use hypervisor::backend::GunyahBackend;
                 // Safety: HVC is only defined when running under Gunyah —
                 // which is the case on qcs6490 stock firmware (stock Linux
                 // boots as a Gunyah EL1 App, so HYP_IDENTIFY is safe).
