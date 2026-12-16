@@ -3,6 +3,7 @@ name = "tanix-pm"
 version.workspace = true
 edition.workspace = true
 description = "Tanix process manager — spawn/kill services (Phase 4)"
+build = "../server-build.rs"
 
 [dependencies]
 tanix-libsys = { path = "../libtanix-sys" }

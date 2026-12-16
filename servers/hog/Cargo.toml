@@ -3,6 +3,7 @@ name = "tanix-hog"
 version.workspace = true
 edition.workspace = true
 description = "Tanix Phase-7 demo — a lowest-priority CPU hog proving preemption"
+build = "../server-build.rs"
 
 [dependencies]
 tanix-libsys = { path = "../libtanix-sys" }

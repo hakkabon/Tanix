@@ -117,9 +117,11 @@ kernel/                    the microkernel itself (no_std, freestanding binary)
   src/irq.rs                  IRQ dispatch, pending bitmap, SYS_WAIT_IRQ wake path
   src/server.rs               server registry: embed + spawn by name, region reservation
   link.ld / link-sbsa.ld      kernel image layout for `virt` and `sbsa-ref`
-  build.rs                    linker args; emits embedded-binary paths (TANIX_LINK_SHIFT aware)
+  build.rs                    linker args; generates embedded-server manifest from servers/manifest
 
 servers/
+`servers/manifest`        single source of truth: server link bases, priorities, machine shifts
+  server-build.rs             shared Cargo build script for every server crate (link base + shift)
   libtanix-sys/               shared no_std crate: syscall table, Message/ABI, BootInfo
   libtanix-drv/                shared userspace driver library: PCI, virtio-pci, vring, blk, net
   libtanix-net/                TCP/UDP protocol stack
@@ -236,7 +238,7 @@ secure-service quintet (`SEC_STORAGE_PUT/GET`, `KEYBOX_GEN/SEAL/UNSEAL`,
 
 The two targets build into **separate Cargo target directories**
 (`target/` vs `target-sbsa/`, via `CARGO_TARGET_DIR` +
-`TANIX_LINK_SHIFT`) so binaries linked at different base addresses never
+`TANIX_LINK_MACHINE`) so binaries linked at different base addresses never
 collide.
 
 ---
@@ -293,10 +295,11 @@ example `servers-phase11` depends on `servers-phase10`, which depends on
 `qemu-sbsa` / `qemu-sbsa-rtos` boot through `scripts/qemu-sbsa.sh`,
 which wires a second `-serial` chardev to `target-sbsa/sec.log` for the
 secure-world console. Server binaries for this machine are built with
-`TANIX_LINK_SHIFT=0xFFC2000000` into `target-sbsa/` so they land inside
-the 1 TiB RAM window; `rtos-guest` is the one binary that does *not*
-need the shift (it's loaded into kernel-allocated guest RAM at runtime,
-like `zephyr-stub`).
+`TANIX_LINK_MACHINE=sbsa-ref` into `target-sbsa/` so their link bases
+come from the manifest's sbsa-ref machine row and land inside the 1 TiB
+RAM window; `rtos-guest` is the one binary that does *not* need the
+shift (it's loaded into kernel-allocated guest RAM at runtime, like
+`zephyr-stub`).
 
 ---
 

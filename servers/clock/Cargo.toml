@@ -3,6 +3,7 @@ name = "tanix-clock"
 version.workspace = true
 edition.workspace = true
 description = "Tanix Phase-8 demo app \"clock\" — animated analog clock window, SYS_SLEEP demo (Phase 8)"
+build = "../server-build.rs"
 
 [dependencies]
 tanix-libsys = { path = "../libtanix-sys" }

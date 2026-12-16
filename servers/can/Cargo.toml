@@ -3,6 +3,7 @@ name = "tanix-can"
 version.workspace = true
 edition.workspace = true
 description = "Tanix Phase-26 CAN server — CAN-FD over the STM32 co-processor link, served over IPC"
+build = "../server-build.rs"
 
 [dependencies]
 tanix-can-core = { path = "../can-core" }

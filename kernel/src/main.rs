@@ -48,7 +48,7 @@ static ZEPHYR_STUB_BIN: &[u8] = &[
 /// Phase 21: the co-tenant guest — a real (if tiny) RTOS with its own
 /// producer/consumer/timer threads, its own queue and semaphore, and a
 /// tickless idle loop.  Built with `just rtos-guest` (base-0 linked, loaded
-/// into allocated guest RAM like the stub; no TANIX_LINK_SHIFT).
+/// into allocated guest RAM like the stub; base-0 linked, no machine link shift).
 ///
 /// The path is emitted by `build.rs` and is profile-aware (debug/release).
 #[cfg(feature = "embed-rtos")]

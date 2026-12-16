@@ -3,6 +3,7 @@ name = "tanix-init"
 version.workspace = true
 edition.workspace = true
 description = "Tanix init server — root of the Phase-4 server hierarchy"
+build = "../server-build.rs"
 
 [dependencies]
 tanix-libsys = { path = "../libtanix-sys" }

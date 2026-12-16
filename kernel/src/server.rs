@@ -22,7 +22,8 @@
 //! lowest, the Phase-4 services sit in the middle.
 //!
 //! Unlike the Phase-3 guest (loaded at a dynamic address), the servers link
-//! at a **fixed** physical address (`LINK_BASE` in each crate's build.rs).
+//! at a **fixed** physical address (`LINK_BASE`, taken from
+//! `servers/manifest` by the shared `servers/server-build.rs`).
 //! The addresses are absolute in the image (function pointers in vtables,
 //! static data), so relocation would be required to run them anywhere else;
 //! the fixed bases below make them plain statically-linked executables,
@@ -262,92 +263,31 @@ pub fn has_mmio_caps(name: &str) -> bool {
         .any(|(n, caps)| *n == name && !caps.is_empty())
 }
 
-// ── Embedded binaries ─────────────────────────────────────────────────────────
+// ── Embedded binaries + manifest ──────────────────────────────────────────────
 
-#[cfg(feature = "embed-servers")]
-static SERVER_BINS: &[(&str, &[u8])] = &[
-    ("init", include_bytes!(env!("TANIX_INIT_BIN_PATH"))),
-    ("pm", include_bytes!(env!("TANIX_PM_BIN_PATH"))),
-    ("mem", include_bytes!(env!("TANIX_MEM_BIN_PATH"))),
-    ("dev", include_bytes!(env!("TANIX_DEV_BIN_PATH"))),
-    ("worker", include_bytes!(env!("TANIX_WORKER_BIN_PATH"))),
-    ("display", include_bytes!(env!("TANIX_DISPLAY_BIN_PATH"))),
-    ("ui-demo", include_bytes!(env!("TANIX_UI_DEMO_BIN_PATH"))),
-    ("wm", include_bytes!(env!("TANIX_WM_BIN_PATH"))),
-    ("counter", include_bytes!(env!("TANIX_COUNTER_BIN_PATH"))),
-    ("clock", include_bytes!(env!("TANIX_CLOCK_BIN_PATH"))),
-    ("hog", include_bytes!(env!("TANIX_HOG_BIN_PATH"))),
-    ("ramfs", include_bytes!(env!("TANIX_RAMFS_BIN_PATH"))),
-    ("shell", include_bytes!(env!("TANIX_SHELL_BIN_PATH"))),
-    ("net", include_bytes!(env!("TANIX_NET_BIN_PATH"))),
-    ("ping", include_bytes!(env!("TANIX_PING_BIN_PATH"))),
-    ("pong", include_bytes!(env!("TANIX_PONG_BIN_PATH"))),
-    ("sec", include_bytes!(env!("TANIX_SEC_BIN_PATH"))),
-    ("fs", include_bytes!(env!("TANIX_FS_BIN_PATH"))),
-    ("can", include_bytes!(env!("TANIX_CAN_BIN_PATH"))),
-    ("can-demo", include_bytes!(env!("TANIX_CAN_DEMO_BIN_PATH"))),
-];
-
-#[cfg(not(feature = "embed-servers"))]
-static SERVER_BINS: &[(&str, &[u8])] = &[];
-
-/// Fixed link/runtime base per server — MUST match `--defsym=LINK_BASE` in
-/// each crate's `servers/*/build.rs`.
-///
-/// The bases must stay clear of everything the frame allocator hands out:
-/// the kernel image (which embeds the server binaries — a full debug build
-/// pushes its end to ~0x4131_0000) and the Phase-3 guest RAM / shmem and the
-/// display framebuffer (4 MiB) allocated just after it.  The 0x4200_0000
-/// block (20 × 128 KiB slots = 2.5 MiB) leaves >13 MiB of headroom above the
-/// current kernel image in a full debug build.
-///
-/// `reserve_regions()` runs *before* any dynamic allocation (kmain, right
-/// after the frame allocator starts), so neither the guest nor any server
-/// can receive frames that overlap a live server image.
-pub const SERVER_BASES: &[(&str, usize)] = &[
-    ("init", 0x4200_0000),
-    ("pm", 0x4202_0000),
-    ("mem", 0x4204_0000),
-    ("dev", 0x4206_0000),
-    ("worker", 0x4208_0000),
-    ("display", 0x420A_0000),
-    ("ui-demo", 0x420C_0000),
-    ("hog", 0x420E_0000),
-    ("wm", 0x4210_0000),
-    ("counter", 0x4212_0000),
-    ("clock", 0x4214_0000),
-    ("ramfs", 0x4216_0000),
-    ("shell", 0x4218_0000),
-    ("net", 0x421A_0000),
-    ("ping", 0x421C_0000),
-    ("pong", 0x421E_0000),
-    ("sec", 0x4220_0000),
-    ("fs", 0x4222_0000),
-    ("can", 0x4224_0000),
-    ("can-demo", 0x4226_0000),
-];
+// `servers/manifest` is the single source of truth for the embedded server
+// set, its fixed link bases (`SERVER_BASES`), scheduling priorities
+// (`SERVER_PRIOS`), the per-machine link shifts (`SERVER_LINK_SHIFTS`) and
+// the embedded images (`SERVER_BINS`, one `include_bytes!` per manifest
+// entry under `embed-servers`).  The same manifest drives each server's
+// `LINK_BASE` through `servers/build_common.rs`; `kernel/build.rs`
+// generates this table into `$OUT_DIR/server_manifest.rs`.
+include!(concat!(env!("OUT_DIR"), "/server_manifest.rs"));
 
 /// Phase 16: the fixed link bases above are chosen for the `virt` machine's
 /// 1 GiB DRAM window (`0x4000_0000`).  Other machines move the whole RAM
-/// window by a constant offset — `sbsa-ref` starts its DDR at 1 TiB
-/// (`0x100_0000_0000`) — and every server binary is *linked at the shifted
-/// address* (the sbsa server build sets `TANIX_LINK_SHIFT` in `justfile`,
-/// which all `servers/*/build.rs` add to their base).  This must stay in
-/// lockstep with those build scripts.
+/// window by a constant offset (`sbsa-ref` starts its DDR at 1 TiB,
+/// `0x100_0000_0000`, and lifts the server map above the kernel image) —
+/// every server binary is linked at the shifted address by
+/// `servers/server-build.rs`.  The shifts come from the same manifest as
+/// the bases, so the build and runtime sides cannot drift apart.
 fn machine_base_shift() -> usize {
-    let m = crate::arch::aarch64::machine();
-    if m.id == crate::arch::aarch64::machine::MACHINE_SBSA_REF {
-        // The sbsa-ref kernel image — .text/.rodata/.data, .bss (ends
-        // 0x100010f0158), the EL3 stack and the secure payload — spans
-        // `_start`..`__kernel_end` (0x10000080000..0x10001110000) and
-        // overlaps the plain-shifted server map (worker..wm).  Walk the
-        // whole map up by 32 MiB so every server region sits above the
-        // kernel image; mirrors `TANIX_LINK_SHIFT=0xFFC2000000` in the
-        // `servers-sbsa` recipe of `justfile`.
-        m.dram_base.wrapping_sub(0x4000_0000) + 0x200_0000
-    } else {
-        0
-    }
+    let id = crate::arch::aarch64::machine().id;
+    SERVER_LINK_SHIFTS
+        .iter()
+        .find(|(machine, _)| *machine == id)
+        .map(|(_, shift)| *shift)
+        .unwrap_or(0)
 }
 
 /// The runtime base of server `name`, machine-aware (Phase 16).
@@ -364,33 +304,6 @@ pub fn server_link_base(name: &str) -> usize {
         }
     }
 }
-
-/// Scheduling priority per server (Phase 7) — lower runs first.  The
-/// display server owns the GPU, so it is highest; the `hog` demo spins on
-/// the CPU at the lowest priority and is only scheduled when everything
-/// else is idle.
-pub const SERVER_PRIOS: &[(&str, u8)] = &[
-    ("init", 128),
-    ("pm", 128),
-    ("mem", 128),
-    ("dev", 128),
-    ("worker", 128),
-    ("display", 32),
-    ("wm", 48),
-    ("ramfs", 64),
-    ("ui-demo", 96),
-    ("counter", 96),
-    ("clock", 96),
-    ("shell", 96),
-    ("net", 96),
-    ("ping", 96),
-    ("pong", 96),
-    ("sec", 96),
-    ("fs", 96),
-    ("can", 96),
-    ("can-demo", 96),
-    ("hog", 192),
-];
 
 // ── Spawn ─────────────────────────────────────────────────────────────────────
 

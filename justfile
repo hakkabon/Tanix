@@ -252,14 +252,16 @@ smp-stress: kernel-phase11
 # ── sbsa-ref: EL3 monitor + TrustZone ─────────────────────────────────────────
 
 # Build every server binary *for the sbsa-ref machine*: linked at the 1 TiB
-# RAM window (TANIX_LINK_SHIFT), into a separate target dir (target-sbsa)
-# so the virt binaries in target/ stay untouched.  The virtio transport
-# guest (zephyr-stub) is built here too so the whole embedded image set
-# comes from one directory.  The shift also walks the map 32 MiB above the
-# raw RAM window to clear the sbsa kernel image (kernel
-# `machine_base_shift()` in server.rs must match).
+# RAM window (TANIX_LINK_MACHINE=sbsa-ref selects the manifest's machine
+# link shift), into a separate target dir (target-sbsa) so the virt binaries
+# in target/ stay untouched.  The virtio transport guest (zephyr-stub) is
+# built here too so the whole embedded image set comes from one directory.
+# The shift walks the whole server map 32 MiB above the raw RAM window to
+# clear the sbsa kernel image; kernel/build.rs generates the matching
+# runtime SERVER_LINK_SHIFTS table from the same servers/manifest machine
+# row.
 servers-sbsa:
-    TANIX_LINK_SHIFT=0xFFC2000000 CARGO_TARGET_DIR=target-sbsa cargo build --locked \
+    TANIX_LINK_MACHINE=sbsa-ref CARGO_TARGET_DIR=target-sbsa cargo build --locked \
         --package tanix-zephyr-stub --package tanix-libsys \
         --package tanix-init --package tanix-pm --package tanix-mem \
         --package tanix-dev --package tanix-worker \
@@ -289,7 +291,7 @@ qemu-sbsa: kernel-sbsa
 # ── Co-tenant RTOS guests ──────────────────────────────────────────────────────
 
 # Build the RTOS guest binary (base-0 linked, loaded into allocated
-# guest RAM like zephyr-stub — no TANIX_LINK_SHIFT needed).
+# guest RAM like zephyr-stub — no machine link shift needed).
 rtos-guest:
     cargo build --locked --package {{RTOS_PKG}} --target {{TARGET}}
 

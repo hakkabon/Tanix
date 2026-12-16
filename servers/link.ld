@@ -2,14 +2,16 @@
  * Linker script for the server binaries.
  *
  * Each server is linked at its final runtime physical address (LINK_BASE,
- * passed via --defsym from build.rs).  The address is fixed so that every
+ * passed via --defsym from the shared servers/server-build.rs, which reads
+ * the base from servers/manifest).  The address is fixed so that every
  * absolute pointer inside the image (function pointers in vtables, static
  * data) is correct the moment the kernel copies the binary there — the
  * servers are ordinary statically linked executables, exactly like the
  * kernel itself, and no relocation machinery is needed.
  *
- * The fixed bases live in kernel/src/server.rs and MUST match the values
- * in each crate's build.rs.
+ * servers/manifest is the single source of truth for the fixed bases; both
+ * the server build script and kernel/build.rs (which generates the kernel's
+ * SERVER_BASES / SERVER_LINK_SHIFTS tables) read it.
  */
 
 OUTPUT_ARCH(aarch64)

@@ -3,6 +3,7 @@ name = "tanix-mem"
 version.workspace = true
 edition.workspace = true
 description = "Tanix memory server — frame allocation as a service (Phase 4)"
+build = "../server-build.rs"
 
 [dependencies]
 tanix-libsys = { path = "../libtanix-sys" }

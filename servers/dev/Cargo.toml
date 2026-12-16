@@ -3,6 +3,7 @@ name = "tanix-dev"
 version.workspace = true
 edition.workspace = true
 description = "Tanix device server — owns UART0 (Phase 4)"
+build = "../server-build.rs"
 
 [dependencies]
 tanix-libsys = { path = "../libtanix-sys" }

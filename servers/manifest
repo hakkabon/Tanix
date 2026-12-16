@@ -1,0 +1,52 @@
+# Tanix embedded-server manifest — the single source of truth for the
+# server set the kernel can embed and spawn.
+#
+# Record types (whitespace-separated):
+#   server  <name>  <virt-link-base>  <priority>
+#   machine <id>    <name>            <server-link-shift>
+#
+# Consumers:
+#   * kernel/build.rs generates $OUT_DIR/server_manifest.rs (SERVER_BASES,
+#     SERVER_PRIOS, SERVER_LINK_SHIFTS and the feature-gated SERVER_BINS
+#     include_bytes! table) and exports every server binary path to the
+#     kernel.
+#   * servers/server-build.rs (the shared Cargo build script for every
+#     embedded server crate) reads its LINK_BASE from the server record and
+#     adds the selected machine's link shift (TANIX_LINK_MACHINE, default
+#     virt; TANIX_LINK_SHIFT still works as an explicit hex override).
+#
+# The bases are 128 KiB slots starting at 0x4200_0000, chosen clear of the
+# kernel image (which embeds the server binaries — a full debug build pushes
+# its end to ~0x4131_0000), the Phase-3 guest RAM / shmem and the 4 MiB
+# display framebuffer allocated just after it.  `reserve_regions()` runs
+# before any dynamic allocation, so no allocated frame can overlap a live
+# server image.
+server init        0x4200_0000  128
+server pm          0x4202_0000  128
+server mem         0x4204_0000  128
+server dev         0x4206_0000  128
+server worker      0x4208_0000  128
+server display     0x420A_0000   32
+server ui-demo     0x420C_0000   96
+server hog         0x420E_0000  192
+server wm          0x4210_0000   48
+server counter     0x4212_0000   96
+server clock       0x4214_0000   96
+server ramfs       0x4216_0000   64
+server shell       0x4218_0000   96
+server net         0x421A_0000   96
+server ping        0x421C_0000   96
+server pong        0x421E_0000   96
+server sec         0x4220_0000   96
+server fs          0x4222_0000   96
+server can         0x4224_0000   96
+server can-demo    0x4226_0000   96
+
+# Machine identifiers match kernel/src/arch/aarch64/machine.rs
+# (MACHINE_VIRT = 0, MACHINE_SBSA_REF = 1, MACHINE_QCS6490 = 2).
+# sbsa-ref moves the RAM window to 1 TiB (0x100_0000_0000) and lifts the
+# server map 32 MiB above the sbsa kernel image:
+#   0x100_0000_0000 - 0x4000_0000 + 0x200_0000 = 0xFFC2000000
+machine 0 virt      0x0
+machine 1 sbsa-ref  0xffc2000000
+machine 2 qcs6490   0x0

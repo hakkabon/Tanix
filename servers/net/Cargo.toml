@@ -3,6 +3,7 @@ name = "tanix-net"
 version.workspace = true
 edition.workspace = true
 description = "Tanix Phase-11 network server — socket layer (TCP/UDP) over virtio-net"
+build = "../server-build.rs"
 
 [dependencies]
 tanix-libsys = { path = "../libtanix-sys" }
