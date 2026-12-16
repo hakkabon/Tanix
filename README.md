@@ -391,9 +391,13 @@ executable, as noted under [Current limitations](#current-limitations).
   behind Qualcomm's MDSS/DPU controller. Hardware bring-up will need a
   native display-controller driver (or DRM/KMS if the project takes the
   Linux/KVM co-tenancy route).
-- **The CAN link is loopback-only.** The server, codec, and IPC ABI are
-  complete and boot-tested, but the GENI UART backend and STM32 firmware
-  are still required to reach a physical CAN bus. See
+- **The CAN link is loopback-only, with two ABI caveats.** The server,
+  codec, and IPC ABI are complete and boot-tested, but the GENI UART
+  backend and STM32 firmware are still required to reach a physical CAN
+  bus. `M_CAN_SUBSCRIBE` also shares failure reason `0` between an
+  invalid channel and a full filter table, and channel handles wrap after
+  `2^32 - 1` opens. See
+  [CAN_PROTOCOL.md §9](docs/CAN_PROTOCOL.md#9-known-limitations) and
   [ARDUINO_VENTUNO_Q.md](docs/hardware/ARDUINO_VENTUNO_Q.md).
 
 ## License

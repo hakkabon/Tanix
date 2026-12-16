@@ -15,7 +15,9 @@ link, firmware contract, and bring-up sequence.
 > status/error notifications, and Tx-done semantics all run, but frames
 > never reach a physical bus. The STM32 firmware is not part of this
 > repository. Real CAN-FD requires the UART backend and VENTUNO Q
-> firmware described below.
+> firmware described below. See
+> [CAN_PROTOCOL.md §9](../CAN_PROTOCOL.md#9-known-limitations) for the
+> full list of current limitations.
 
 ## Topology
 

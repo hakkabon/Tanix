@@ -19,6 +19,10 @@ the current link backend.
 > backend is not wired yet; §1.2 lists what it needs. `servers/can-demo`
 > drives the public IPC protocol end to end at boot (open, subscribe,
 > configure, send, receive, status, close).
+>
+> Known limitations — the loopback-only link, the pending UART/STM32
+> backend, the shared subscribe-failure reason `0`, and `u32` handle
+> wrap — are listed explicitly in §9.
 
 ---
 
@@ -298,7 +302,8 @@ All messages use the standard 40-byte Tanix `Message` struct
 
 `M_CAN_OPEN` returns a non-zero **channel handle** (`chan`). It is:
 
-- unique for every open call (u32 counter, collision-checked on wrap);
+- unique for every open call (u32 counter, collision-checked on wrap;
+  see §9.4 for the wrap caveat);
 - tied to the calling task's task ID — operations from another task with
   the same handle are rejected;
 - required in all later calls. An unknown handle returns `M_CAN_DONE`
@@ -396,6 +401,7 @@ backend will match the real ACK when it arrives.
     data[0]  ok       1 = registered, 0 = failed
     data[1]  sub_id   subscription id (0..3)
     data[2]  reason   on failure: 0 = invalid channel or filter table full
+                       (§9.3 — the two cases share reason 0)
 ```
 
 Matching rule: `(frame_id & filter_mask) == (filter_id & filter_mask)`
@@ -636,7 +642,7 @@ will need a real Tx queue (and may then use reason 2, `tx_full`).
 
 The last two rows are known limitations of the cooperative, no-heap
 design and the loopback backend; both are candidates for the hardware
-bring-up work.
+bring-up work. §9 lists the remaining backend and ABI limitations.
 
 ---
 
@@ -729,3 +735,68 @@ can replace loopback. They are tracked in the per-board documents under
 5. **UDS / ISO 15765-2 reassembly** — multi-frame diagnostic transport
    is deliberately left to a separate `uds` server; the CAN server
    delivers raw frames.
+
+---
+
+## 9. Known limitations
+
+These limitations are accepted for the current bring-up phase. They are
+listed here explicitly so clients and integrators do not have to infer
+them from the implementation.
+
+### 9.1 The link backend is loopback-only
+
+`servers/can` always constructs `LoopbackBackend` at boot. Every
+transmitted frame is encoded with the real SLCAN-binary codec, decoded,
+filtered, and delivered back to local subscribers, and the STM32's ACK is
+synthesised. The IPC state machine, batching, long-frame continuations,
+and status/error notifications are therefore exercised end to end, but
+**no frame reaches a physical CAN bus**. Bus arbitration, real error
+counters, and bus-off transitions are simulated from the loopback path,
+not observed on a wire. CI relies on this: the boot tests run without CAN
+hardware.
+
+### 9.2 The GENI SE UART / STM32 backend is not implemented
+
+The real link backend is still pending. Wiring it requires:
+
+- the QCS6490 GENI SE UART instance and pin mux wired to the Arduino
+  header (still TODO in `docs/hardware/DRAGON_Q6A.md` and
+  `docs/hardware/RUBIK_PI_3.md`);
+- a UART MMIO capability grant for the `can` server, matching the
+  existing `dev`/`display` model;
+- RX/TX pumps around `slcan::Decoder` and the encoder.
+
+The VENTUNO Q's STM32 firmware is outside this repository, and its
+protocol variant (SLCAN-binary, ASCII SLCAN, or vendor-specific) is not
+yet confirmed. Until both sides land, `M_CAN_CONFIG` bitrates and
+`mode_flags` update only server-side state, and ACK/status/error frames
+are loopback-generated rather than received from an STM32. §1.2 and §8
+track the remaining bring-up questions.
+
+### 9.3 `M_CAN_SUBSCRIBE` shares failure reason `0`
+
+A subscribe request returns `ok = 0, reason = 0` in two different cases:
+
+- the channel handle is unknown or owned by another task; or
+- the channel's four-entry filter table is already full.
+
+Reason `0` is `CAN_REASON_INVALID_CHAN`; there is no distinct
+`table_full` reason. A client cannot tell a stale/foreign handle from
+filter exhaustion using the reply alone. Until a distinct reason is added
+to the ABI, track the client's own active subscription count and
+unsubscribe before retrying when it reaches four.
+
+### 9.4 Channel handles wrap at `u32`
+
+`M_CAN_OPEN` allocates handles from a `u32` counter (`next_chan` in
+`servers/can-core/src/machine.rs`). The counter starts at 1, skips 0, and
+skips any handle currently held by one of the eight live channels. The
+collision check only covers live channels, so after `2^32 - 1` successful
+opens the counter wraps and previously used handle values become
+allocatable again. A stale handle from a closed channel can then alias a
+new channel opened by the same task.
+
+Reaching the wrap requires about 4.29 billion `M_CAN_OPEN` calls in a
+single boot, so this is theoretical today. A 64-bit counter or a
+generation field in the handle would remove the caveat.

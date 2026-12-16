@@ -69,6 +69,10 @@ dates/groupings are best-effort.
   channel, configures the bus, subscribes, transmits, receives the
   loopback echo and Tx-done entry, reads status, and closes.
 - Rewrote `docs/CAN_PROTOCOL.md` to match the implemented codec and ABI.
+- Documented the CAN server's known limitations explicitly in
+  `docs/CAN_PROTOCOL.md` §9: loopback-only link backend, pending GENI SE
+  UART/STM32 backend, the shared subscribe-failure reason `0`, and `u32`
+  channel-handle wrap; the README and hardware docs link to it.
 - Replaced the README phase roadmap with a shipped-feature matrix and
   split real-hardware guidance into `docs/hardware/DRAGON_Q6A.md`,
   `docs/hardware/RUBIK_PI_3.md`, and
