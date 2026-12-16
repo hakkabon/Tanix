@@ -257,6 +257,7 @@ impl TcpSocket {
 
     // ── Frame emission (all go through the shared push helper) ────────────
 
+    #[allow(clippy::too_many_arguments)] // Ethernet/IPv4/TCP header fields
     fn push_tcp(
         &self,
         ctx: &mut TxCtx,
@@ -310,10 +311,6 @@ impl TcpSocket {
             WINDOW,
             &[],
         )
-    }
-
-    fn send_rst(&self, ctx: &mut TxCtx, dst_mac: [u8; 6], dst_ip: [u8; 4], ack: u32) -> bool {
-        self.push_tcp(ctx, dst_mac, dst_ip, 0, ack, FLAG_RST | FLAG_ACK, 0, &[])
     }
 
     fn send_data_seg(
@@ -635,6 +632,7 @@ impl TcpSocket {
 // ── Segment frame builder (eth + IPv4 + TCP) ─────────────────────────────────
 
 /// Build one complete ethernet/IPv4/TCP frame into `ctx.q`.
+#[allow(clippy::too_many_arguments)] // one argument per wire header field
 pub fn push_tcp_frame(
     ctx: &mut TxCtx,
     dst_mac: [u8; 6],

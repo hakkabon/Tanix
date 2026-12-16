@@ -196,7 +196,7 @@ pub unsafe fn run(
     // tenant id, and the initial RUNNING state (the guest waits for the
     // magic before it starts its RTOS).
     for (i, t) in tenants.iter().enumerate() {
-        let base = (t.shmem_phys as usize + VMM_INFO_OFF) as *mut u32;
+        let base = (t.shmem_phys + VMM_INFO_OFF) as *mut u32;
         core::ptr::write_volatile(base, VMM_INFO_MAGIC);
         core::ptr::write_volatile(base.add(TENANT_ID_OFF / 4), i as u32);
         core::ptr::write_volatile(base.add(GUEST_STATE_OFF / 4), GUEST_RUNNING);
@@ -262,7 +262,7 @@ pub unsafe fn run(
             }
 
             // Guest announced it is done → drop it from the rotation.
-            if tenant_state(t.shmem_phys as usize) == GUEST_PARKED && !t.parked {
+            if tenant_state(t.shmem_phys) == GUEST_PARKED && !t.parked {
                 t.parked = true;
                 parked += 1;
                 log::info!("phase 21: tenant {} parked", t.name_str());

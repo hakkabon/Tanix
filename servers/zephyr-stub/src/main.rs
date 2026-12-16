@@ -43,7 +43,7 @@ fn set_uart_base(uart: u64) {
 }
 
 fn uart_dr() -> *mut u32 {
-    (UART_BASE.load(Ordering::Relaxed) + 0x0000) as *mut u32
+    UART_BASE.load(Ordering::Relaxed) as *mut u32
 }
 fn uart_fr() -> *const u32 {
     (UART_BASE.load(Ordering::Relaxed) + 0x0018) as *const u32
@@ -332,8 +332,7 @@ pub extern "C" fn _start() -> ! {
             };
 
             let mut buf = [0u8; 96];
-            let mut index = 0u32;
-            for _ in 0u32..3 {
+            for index in 0u32..3 {
                 let n = recv_or_block(&mut buf);
 
                 puts("[Zephyr-stub] msgq: received ");
@@ -348,7 +347,6 @@ pub extern "C" fn _start() -> ! {
                     1 => b"pong-1",
                     _ => b"pong-2",
                 };
-                index += 1;
                 let _ = service(
                     TANIX_MSGQ_SEND,
                     mq_handle as u64,

@@ -73,7 +73,6 @@ pub fn dram_region(dtb: usize) -> Option<MemoryRegion> {
     let mut size_cells = 2usize;
     let mut node_name: Option<&[u8]> = None;
     let mut depth = 0usize;
-    let mut in_memory_node = false;
 
     let mut p = struct_off;
     loop {
@@ -91,9 +90,6 @@ pub fn dram_region(dtb: usize) -> Option<MemoryRegion> {
                 p = (p + n + 4) & !3; // NUL + padding
                 if depth == 1 {
                     node_name = Some(name);
-                    in_memory_node = name.starts_with(b"memory");
-                } else {
-                    in_memory_node = false;
                 }
                 depth += 1;
             }
@@ -111,7 +107,7 @@ pub fn dram_region(dtb: usize) -> Option<MemoryRegion> {
                 };
                 match (depth, node_name) {
                     (1, Some(nm)) if nm == b"memory" || nm.starts_with(b"memory@") => {
-                        if name == b"reg" && len as usize >= 4 * (addr_cells + size_cells) {
+                        if name == b"reg" && len >= 4 * (addr_cells + size_cells) {
                             let mut off = 0;
                             let mut addr = 0u64;
                             for _ in 0..addr_cells {

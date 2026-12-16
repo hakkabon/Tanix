@@ -296,11 +296,9 @@ impl NetStack {
 
     /// Bind a fixed port; returns the endpoint index.
     pub fn udp_bind(&mut self, port: u16) -> Option<usize> {
-        for s in self.udp.iter_mut() {
-            if let Some(e) = s {
-                if e.port == port {
-                    return None;
-                }
+        for e in self.udp.iter_mut().flatten() {
+            if e.port == port {
+                return None;
             }
         }
         for (i, s) in self.udp.iter_mut().enumerate() {
@@ -362,11 +360,9 @@ impl NetStack {
 
     /// Passive open: listen on `port`.
     pub fn tcp_listen(&mut self, port: u16) -> Option<usize> {
-        for s in self.tcp.iter_mut() {
-            if let Some(s) = s {
-                if s.local_port == port && s.state != TcpState::Listen {
-                    return None;
-                }
+        for s in self.tcp.iter_mut().flatten() {
+            if s.local_port == port && s.state != TcpState::Listen {
+                return None;
             }
         }
         for (i, s) in self.tcp.iter_mut().enumerate() {
@@ -386,9 +382,7 @@ impl NetStack {
         now: u64,
         q: &mut OutQueue,
     ) -> Option<usize> {
-        let Some(dst_mac) = self.dst_mac(dst_ip) else {
-            return None;
-        };
+        let dst_mac = self.dst_mac(dst_ip)?;
         for i in 0..MAX_TCP {
             if self.tcp[i].is_some() {
                 continue;
@@ -552,11 +546,9 @@ impl NetStack {
         let dport = get_u16(seg, 2);
         let len = core::cmp::min(get_u16(seg, 4) as usize, seg.len());
         let data = &seg[8..len];
-        for e in self.udp.iter_mut() {
-            if let Some(e) = e {
-                if e.port == dport {
-                    e.deliver(src_ip, sport, data);
-                }
+        for e in self.udp.iter_mut().flatten() {
+            if e.port == dport {
+                e.deliver(src_ip, sport, data);
             }
         }
     }

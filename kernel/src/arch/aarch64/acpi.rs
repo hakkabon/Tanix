@@ -45,7 +45,7 @@ fn valid_table(addr: usize, expect: &[u8; 4]) -> Option<(u32, usize)> {
         return None;
     }
     let len = hdr.length as usize;
-    if len < 36 || len > 0x100_0000 {
+    if !(36..=0x100_0000).contains(&len) {
         return None;
     }
     // 8-bit checksum: all bytes of the table (incl. header) must sum to 0.

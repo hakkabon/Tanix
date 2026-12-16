@@ -693,6 +693,7 @@ pub fn spawn_server(name: &str, entry: usize, stack_top: usize, boot: BootInfo) 
 }
 
 /// Spawn an EL0 server task in its own address space (Phase 6).
+#[allow(clippy::too_many_arguments)] // one argument per EL0 handoff word
 pub fn spawn_server_user(
     name: &str,
     entry: usize,
@@ -730,6 +731,7 @@ pub fn spawn_server_user(
 /// Lock-held variant of `spawn_server_user` (Phase 11): the syscall
 /// dispatcher runs the whole syscall under `SCHED_LOCK`, so its spawn path
 /// must not re-acquire it.  Callers: `server::spawn_by_name_locked`.
+#[allow(clippy::too_many_arguments)] // mirrors `spawn_server_user`
 pub(crate) unsafe fn spawn_server_user_locked(
     name: &str,
     entry: usize,

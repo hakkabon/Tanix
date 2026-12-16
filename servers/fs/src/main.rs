@@ -132,9 +132,9 @@ fn reply(dst: u32, mtype: u32, data: &[u32]) {
 
 fn alloc_fd(name: ShortName, entry_idx: usize, e: &DirEntry, writable: bool) -> Option<u32> {
     let fds = unsafe { &mut *FDS.get() };
-    for i in 0..N_FDS {
-        if !fds[i].in_use {
-            fds[i] = Fd {
+    for (i, fd) in fds.iter_mut().enumerate() {
+        if !fd.in_use {
+            *fd = Fd {
                 in_use: true,
                 name,
                 entry_idx,
@@ -246,8 +246,8 @@ fn serve_write(dst: u32, msg: &Message) {
                 return;
             }
             let mut payload = [0u8; 20];
-            for i in 0..n {
-                payload[i] = (msg.data[3 + i / 4] >> (8 * (i % 4))) as u8;
+            for (i, b) in payload.iter_mut().enumerate().take(n) {
+                *b = (msg.data[3 + i / 4] >> (8 * (i % 4))) as u8;
             }
             let st = sched_state().unwrap();
             let (fs, blk) = (&mut st.fs, &mut st.blk);
@@ -263,12 +263,9 @@ fn serve_write(dst: u32, msg: &Message) {
                 Some(sz) => {
                     // Refresh the fd from disk (write_file may have
                     // allocated the first cluster).
-                    match fs.find_root(&mut *blk, &f.name) {
-                        Some((_, fresh)) => {
-                            f.start_cluster = fresh.start_cluster;
-                            f.size = fresh.size;
-                        }
-                        None => {}
+                    if let Some((_, fresh)) = fs.find_root(&mut *blk, &f.name) {
+                        f.start_cluster = fresh.start_cluster;
+                        f.size = fresh.size;
                     }
                     data[0] = 1;
                     data[1] = sz;
@@ -283,12 +280,9 @@ fn serve_write(dst: u32, msg: &Message) {
 
 fn serve_close(dst: u32, msg: &Message) {
     let mut ok = 0u32;
-    match fd(msg.data[0]) {
-        Some(f) => {
-            f.in_use = false;
-            ok = 1;
-        }
-        None => {}
+    if let Some(f) = fd(msg.data[0]) {
+        f.in_use = false;
+        ok = 1;
     }
     reply(dst, M_FS_CLOSE_REPLY, &[ok]);
 }
@@ -381,7 +375,7 @@ fn demo() {
         let st = sched_state().unwrap();
         let mut b = StrBuf::new();
         b.push_str("fs: FAT16 mounted cluster ");
-        b.push_dec32(st.fs.cluster_bytes as u32);
+        b.push_dec32(st.fs.cluster_bytes);
         b.push_str(" total ");
         b.push_dec32(st.fs.total_clusters as u32);
         b.push_str(" free ");

@@ -204,25 +204,24 @@ pub extern "C" fn server_main(_info: *const BootInfo) -> ! {
         flush(&mut net, &mut q);
 
         // ── ARP probe until the gateway resolves ──
-        if !sock.gw_resolved() {
-            if ticks % (10 * LOOP_MS) == 0 {
-                if sock.arp_probe(&mut q) {
-                    sys::log(0, "net: ARP who-has 10.0.2.2 sent");
-                    flush(&mut net, &mut q);
-                }
+        if sock.gw_resolved() {
+            if !gw_resolved_logged {
+                gw_resolved_logged = true;
+                sys::log(0, "net: gateway resolved");
             }
-        } else if !gw_resolved_logged {
-            gw_resolved_logged = true;
-            sys::log(0, "net: gateway resolved");
+        } else if ticks.is_multiple_of(10 * LOOP_MS) && sock.arp_probe(&mut q) {
+            sys::log(0, "net: ARP who-has 10.0.2.2 sent");
+            flush(&mut net, &mut q);
         }
 
         // ── Ping the gateway every 2 s; log replies on change ──
-        if sock.gw_resolved() && ticks % (40 * LOOP_MS) == 0 {
-            if sock.icmp_echo_send(GW_IP, &mut q) {
-                klog!("net: ping sent seq", ping_seq);
-                ping_seq = ping_seq.wrapping_add(1);
-                flush(&mut net, &mut q);
-            }
+        if sock.gw_resolved()
+            && ticks.is_multiple_of(40 * LOOP_MS)
+            && sock.icmp_echo_send(GW_IP, &mut q)
+        {
+            klog!("net: ping sent seq", ping_seq);
+            ping_seq = ping_seq.wrapping_add(1);
+            flush(&mut net, &mut q);
         }
         if sock.pong_seq != last_pong {
             last_pong = sock.pong_seq;
@@ -255,7 +254,7 @@ pub extern "C" fn server_main(_info: *const BootInfo) -> ! {
         }
 
         // ── UDP out: marker datagram to 127.0.0.1:5557 every 4 s ──
-        if sock.gw_resolved() && ticks % (80 * LOOP_MS) == 0 {
+        if sock.gw_resolved() && ticks.is_multiple_of(80 * LOOP_MS) {
             if let Some(idx) = udp_out {
                 let mut m = [0u8; 32];
                 let n = udp_marker(&mut m, udp_marker_n);
@@ -318,7 +317,7 @@ pub extern "C" fn server_main(_info: *const BootInfo) -> ! {
         }
 
         // ── TCP out: connect to 127.0.0.1:7778 every 15 s ──
-        if conn.is_none() && sock.gw_resolved() && ticks % (300 * LOOP_MS) == 0 {
+        if conn.is_none() && sock.gw_resolved() && ticks.is_multiple_of(300 * LOOP_MS) {
             if let Some(idx) = sock.tcp_connect(GW_IP, TCP_GO_PORT, ticks, &mut q) {
                 conn = Some(idx);
                 tcp_marker_n = 0;
@@ -370,7 +369,7 @@ pub extern "C" fn server_main(_info: *const BootInfo) -> ! {
         }
 
         // Nudge the CPU cycle counter the host may sample for liveness.
-        if loop_no % 2000 == 0 {
+        if loop_no.is_multiple_of(2000) {
             sys::log(0, "net: alive");
         }
     }

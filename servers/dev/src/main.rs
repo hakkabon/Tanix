@@ -81,7 +81,7 @@ pub extern "C" fn server_main(_info: *const BootInfo) -> ! {
         sys::log(2, "dev: no UART capability granted");
     } else {
         UART0.store(uart, Ordering::Relaxed);
-        let _ = sys::log(0, "dev: UART mapped via cap 0");
+        sys::log(0, "dev: UART mapped via cap 0");
         puts("\r\ndev(UART-cap): console backing window is capability-granted\r\n");
         // Exercise the M_DEV_WRITE service through the new window.
         puts("dev(UART-cap): M_DEV_WRITE ready\r\n");

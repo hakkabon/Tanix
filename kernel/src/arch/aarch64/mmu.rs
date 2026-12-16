@@ -47,7 +47,7 @@ pub fn init() {
     // PARANGE (ID_AA64MMFR0<3:0>): 0b000=32, 0b001=36, 0b010=40, 0b011=42,
     // 0b100=44, 0b101=48, 0b110=52 bits.  Clamp to [42, 48] — anything
     // below 42 bits cannot address this machine's RAM at all.
-    let ips_field = ((ips >> 0) & 0xF).clamp(0b011, 0b101);
+    let ips_field = (ips & 0xF).clamp(0b011, 0b101);
     let tcr: u64 = 16          // T0SZ
         | (16 << 16)                    // T1SZ
         | (ips_field << 32)             // IPS — physical address size

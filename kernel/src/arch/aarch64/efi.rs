@@ -119,9 +119,7 @@ pub fn handoff() -> EfiHandoff {
         if ptr == 0 {
             continue;
         }
-        if guid == &GUID_ACPI20 && rsdp == 0 {
-            rsdp = ptr;
-        } else if guid == &GUID_ACPI10 && rsdp == 0 {
+        if (guid == &GUID_ACPI20 || guid == &GUID_ACPI10) && rsdp == 0 {
             rsdp = ptr;
         } else if guid == &GUID_FDT && dtb == 0 {
             dtb = ptr;

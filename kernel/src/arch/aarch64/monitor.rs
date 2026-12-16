@@ -154,7 +154,6 @@ static __monitor_cpu_count: AtomicU64 = AtomicU64::new(0);
 extern "C" {
     static sec_payload_start: u8;
     static sec_payload_end: u8;
-    static sec_entry: u8;
     static sec_data_iters: u8;
     static sec_data_round: u8;
     static sec_data_uart: u8;
@@ -353,8 +352,8 @@ pub extern "C" fn monitor_el3_init(dtb: u64, is_secondary: u64, el1_entry: u64) 
     let cpu = crate::smp::cpu_index();
     unsafe {
         core::ptr::write_volatile(
-            (m.gic_dist_base + 0x000) as *mut u32, // GICD_CTLR
-            0b1_1111u32,                           // all four enable bits + ARE
+            m.gic_dist_base as *mut u32, // GICD_CTLR
+            0b1_1111u32,                 // all four enable bits + ARE
         );
         let gicr = m.gic_redist_base + cpu * m.gic_redist_stride;
         let waker = core::ptr::read_volatile((gicr + 0x014) as *const u32); // GICR_WAKER
@@ -423,15 +422,11 @@ pub extern "C" fn monitor_el3_init(dtb: u64, is_secondary: u64, el1_entry: u64) 
             sec_write_u64(core::ptr::addr_of!(sec_data_secret), secret);
             let store = sec_addr(core::ptr::addr_of!(sec_data_store));
             if store != 0 {
-                unsafe {
-                    core::ptr::write_bytes(store as *mut u8, 0, STORE_SLOTS * STORE_SLOT_SIZE);
-                }
+                core::ptr::write_bytes(store as *mut u8, 0, STORE_SLOTS * STORE_SLOT_SIZE);
             }
             let kbox = sec_addr(core::ptr::addr_of!(sec_data_keybox));
             if kbox != 0 {
-                unsafe {
-                    core::ptr::write_bytes(kbox as *mut u8, 0, KEYBOX_KEYS * 32);
-                }
+                core::ptr::write_bytes(kbox as *mut u8, 0, KEYBOX_KEYS * 32);
             }
         }
         el3_puts("EL3 monitor: secure world installed\r\n");
@@ -483,11 +478,6 @@ pub extern "C" fn monitor_el3_init(dtb: u64, is_secondary: u64, el1_entry: u64) 
             );
         }
     }
-}
-
-/// CPU count discovered by the monitor (kernel side reads this after boot).
-pub fn cpu_count() -> usize {
-    __monitor_cpu_count.load(Ordering::Relaxed) as usize
 }
 
 // ── SMC dispatch (called from `monitor_entry.s`) ─────────────────────────────
@@ -583,7 +573,7 @@ fn xtea_cfb(key: &[u32; 4], iv: u64, buf: &mut [u8], encrypt: bool) {
         e.copy_from_slice(&state.to_le_bytes());
         xtea_enc_block(key, &mut e);
         let avail = core::cmp::min(8, buf.len() - off);
-        let mut c = state;
+        let c = state;
         let mut cbytes = [0u8; 8];
         cbytes.copy_from_slice(&c.to_le_bytes());
         if encrypt {
@@ -748,13 +738,13 @@ fn keybox_cipher(id: u64, buf: *mut u8, len: u64, encrypt: bool) -> u64 {
         return !0; // wrap-to-zero would reuse the stream
     }
     let mut data = [0u8; SEAL_MAX];
-    for i in 0..len as usize {
-        data[i] = unsafe { core::ptr::read_volatile((buf as usize + i) as *const u8) };
+    for (i, b) in data.iter_mut().enumerate().take(len as usize) {
+        *b = unsafe { core::ptr::read_volatile((buf as usize + i) as *const u8) };
     }
     let key = [k0 as u32, (k0 >> 32) as u32, k1 as u32, (k1 >> 32) as u32];
     xtea_cfb(&key, ctr, &mut data[..len as usize], encrypt);
-    for i in 0..len as usize {
-        unsafe { core::ptr::write_volatile((buf as usize + i) as *mut u8, data[i]) };
+    for (i, b) in data.iter().enumerate().take(len as usize) {
+        unsafe { core::ptr::write_volatile((buf as usize + i) as *mut u8, *b) };
     }
     ctr += 1;
     unsafe { core::ptr::write_volatile((slot as usize + 24) as *const u64 as *mut u64, ctr) };
@@ -919,11 +909,6 @@ pub fn smc6(fn_id: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> u64 {
     r
 }
 
-/// PSCI CPU_ON through the monitor (same ABI as QEMU's PSCI).
-pub fn psci_cpu_on_smc(mpidr: u64, entry: u64, context_id: u64) -> i32 {
-    smc(PSCI_CPU_ON, mpidr, entry, context_id) as i32
-}
-
 /// Measure a memory region with the secure core.  Returns the FNV-1a 64
 /// digest the monitor computed; compare against the local computation to
 /// verify the TCB's integrity service.
@@ -940,11 +925,6 @@ pub fn world_switch(iters: u64, round: u64) -> u64 {
 /// Read the secure tick count.
 pub fn secure_tick_get() -> u64 {
     smc(SEC_TICK_GET, 0, 0, 0)
-}
-
-/// Arm the secure EL1 timer from the kernel.
-pub fn secure_tick_arm(ms: u64) -> u64 {
-    smc(SEC_TICK_ARM, ms, 0, 0)
 }
 
 /// Ask the monitor to print on the secure console.

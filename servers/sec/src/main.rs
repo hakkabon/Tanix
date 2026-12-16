@@ -54,7 +54,7 @@ pub extern "C" fn server_main(_info: *const BootInfo) -> ! {
     }
     let mut back = [0u8; 232];
     let n = sys::sec_storage_get(b"blob\0\0\0\0", &mut back);
-    let mut ok = n == 232 && back[..] == blob[..];
+    let ok = n == 232 && back[..] == blob[..];
     let mut buf = StrBuf::new();
     buf.push_str("sec: storage get blob -> ");
     buf.push_dec32(n as u32);
@@ -92,7 +92,7 @@ pub extern "C" fn server_main(_info: *const BootInfo) -> ! {
     }
 
     // ── 3. Attestation: quote this server's own image ───────────────────────
-    let mut nonce = 0xC0FFEE17_0000_0001u64;
+    let mut nonce = 0xC0FF_EE17_0000_0001_u64;
     let mut quote = [0u64; 2];
     let rc = sys::attest(nonce, &mut quote);
     if rc != 0 {
@@ -108,7 +108,7 @@ pub extern "C" fn server_main(_info: *const BootInfo) -> ! {
         sys::log(0, buf.as_str());
         // A second call with a *different* nonce must produce a different
         // MAC (nonce-binding) but the same digest (image did not change).
-        nonce = 0xC0FFEE17_0000_0002u64;
+        nonce = 0xC0FF_EE17_0000_0002_u64;
         let rc2 = sys::attest(nonce, &mut quote);
         if rc2 != 0 {
             sys::log(1, "sec: attest (nonce 2) failed");

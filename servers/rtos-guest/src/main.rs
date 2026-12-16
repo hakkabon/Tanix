@@ -103,7 +103,7 @@ fn set_uart_base(uart: u64) {
 // ── PL011 register helpers ────────────────────────────────────────────────────
 
 fn pl011_dr() -> *mut u32 {
-    (UART_BASE.load(Ordering::Relaxed) + 0x0000) as *mut u32
+    UART_BASE.load(Ordering::Relaxed) as *mut u32
 }
 fn pl011_fr() -> *const u32 {
     (UART_BASE.load(Ordering::Relaxed) + 0x0018) as *const u32
@@ -530,8 +530,7 @@ fn pick_ready() -> i32 {
     let mut best: i32 = -1;
     let mut best_prio: u8 = 255;
     let threads = threads();
-    for i in 0..MAX_THREADS {
-        let t = &threads[i];
+    for (i, t) in threads.iter().enumerate() {
         if t.state == TS_READY && (i as i32) != me && t.prio < best_prio {
             best = i as i32;
             best_prio = t.prio;
@@ -751,10 +750,8 @@ fn k_thread_exit() -> ! {
 
 // ── VirtIO ring (mirrors the kernel's virtio/mod.rs layout) ──────────────────
 
-const VIRTQ_MAGIC: u32 = 0x5649_5254;
 const QUEUE_SIZE: usize = 16;
 const BUF_SIZE: usize = 256;
-const OFF_CONFIG: usize = 0x0000;
 const OFF_DESC: usize = 0x0040;
 const OFF_AVAIL: usize = OFF_DESC + QUEUE_SIZE * 16; // 0x0140
 const OFF_USED: usize = 0x1000;
@@ -1073,9 +1070,9 @@ pub extern "C" fn _start() -> ! {
     k_msgq_init(msgq(), 8, 8);
 
     // Spawn the demo threads: producer (0), consumer (1), timer (2).
-    k_thread_create(tcb_entry as usize, 0, 0);
-    k_thread_create(tcb_entry as usize, 1, 1);
-    k_thread_create(tcb_entry as usize, 2, 2);
+    k_thread_create(tcb_entry as fn() -> ! as usize, 0, 0);
+    k_thread_create(tcb_entry as fn() -> ! as usize, 1, 1);
+    k_thread_create(tcb_entry as fn() -> ! as usize, 2, 2);
     puts("[rtos] scheduler: 3 threads ready; entering idle loop\n");
 
     // The boot context becomes the guest's idle thread.
@@ -1111,9 +1108,9 @@ fn panic(info: &PanicInfo) -> ! {
         puts(" Lfile=");
         put_u64_hex(loc.file().as_ptr() as usize as u64);
         puts(" Lline=");
-        put_u32(loc.line() as u32);
+        put_u32(loc.line());
         puts(" Lcol=");
-        put_u32(loc.column() as u32);
+        put_u32(loc.column());
     }
     puts(" CUR=");
     put_u32(CUR.load(Ordering::Relaxed) as u32);

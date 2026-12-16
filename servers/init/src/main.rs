@@ -43,8 +43,14 @@ fn call(dst: u32, msg: &Message) -> Message {
     rep
 }
 
+/// Init server entry point.
+///
+/// # Safety
+///
+/// Called once by the kernel's server entry stub with a valid pointer to
+/// the boot-info block; `_info` must remain mapped for the task's lifetime.
 #[no_mangle]
-pub extern "C" fn server_main(_info: *const BootInfo) -> ! {
+pub unsafe extern "C" fn server_main(_info: *const BootInfo) -> ! {
     sys::log(0, "init: up");
 
     // 1. Spawn the system server set (Minix boot: init starts the servers).

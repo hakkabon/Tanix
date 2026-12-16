@@ -1355,10 +1355,8 @@ pub unsafe extern "C" fn tanix_syscall(nr: u64, a0: u64, a1: u64, a2: u64) -> u6
     //
     // Phase 11: skipped after a blocking switch — the lock was released
     // mid-switch, so there is nothing left to protect (or unlock).
-    if !switched {
-        if !crate::sched::task::reschedule() {
-            lock.unlock();
-        }
+    if !switched && !crate::sched::task::reschedule() {
+        lock.unlock();
     }
     result
 }

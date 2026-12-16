@@ -4,17 +4,17 @@
 //! The trait models Gunyah's capability object set the way the primary VM
 //! (here: the Tanix kernel) sees it:
 //!
-//!   * VM objects      — one per guest, created via the Resource Manager;
-//!                       lifecycle: create / destroy.
-//!   * vCPU objects    — a guest VM exposes one vCPU per core; `vcpu_run`
-//!                       donates CPU time until the vCPU exits (IRQ,
-//!                       trapped guest call, power-off).
-//!   * Message queues  — Gunyah's IPC: fixed-size messages (96 B),
-//!                       non-blocking send/recv with a "ready" hint.
-//!                       The primary communication channel between VMs.
-//!   * Doorbells       — zero-payload interruption: ring a doorbell and an
-//!                       IRQ fires on the target vCPU.
-//!   * Memory extents  — memory shared/donated between VMs.
+//!   * VM objects — one per guest, created via the Resource Manager;
+//!     lifecycle: create / destroy.
+//!   * vCPU objects — a guest VM exposes one vCPU per core; `vcpu_run`
+//!     donates CPU time until the vCPU exits (IRQ, trapped guest call,
+//!     power-off).
+//!   * Message queues — Gunyah's IPC: fixed-size messages (96 B),
+//!     non-blocking send/recv with a "ready" hint.  The primary
+//!     communication channel between VMs.
+//!   * Doorbells — zero-payload interruption: ring a doorbell and an IRQ
+//!     fires on the target vCPU.
+//!   * Memory extents — memory shared/donated between VMs.
 //!
 //! Two backends implement the trait:
 //!

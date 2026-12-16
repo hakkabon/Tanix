@@ -751,7 +751,7 @@ fn kmain(dtb: usize) -> ! {
     unsafe {
         // VMM info block: u32 magic, u32 msgq, u64 vmm_service,
         // u32 doorbell, u32 guest_state, u32 doorbell_flags.
-        let info = (shmem_phys as usize + VMM_INFO_OFF) as *mut u32;
+        let info = (shmem_phys + VMM_INFO_OFF) as *mut u32;
         core::ptr::write_volatile(info, VMM_INFO_MAGIC);
         core::ptr::write_volatile(info.add(1), mq.0);
         core::ptr::write_volatile(
@@ -803,7 +803,7 @@ fn kmain(dtb: usize) -> ! {
             .expect("phase 14: doorbell_send failed");
         unsafe {
             core::ptr::write_volatile(
-                (shmem_phys as usize + VMM_INFO_OFF + 24) as *mut u32,
+                (shmem_phys + VMM_INFO_OFF + 24) as *mut u32,
                 1u32, // DOORBELL_FLAG_MSG
             );
         }
@@ -870,7 +870,7 @@ fn kmain(dtb: usize) -> ! {
         .expect("phase 14: finale ring failed");
     unsafe {
         core::ptr::write_volatile(
-            (shmem_phys as usize + VMM_INFO_OFF + 24) as *mut u32,
+            (shmem_phys + VMM_INFO_OFF + 24) as *mut u32,
             1u32, // DOORBELL_FLAG_MSG
         );
         core::arch::asm!("msr daifclr, #2", options(nomem, nostack)); // clear I
@@ -924,10 +924,8 @@ fn kmain(dtb: usize) -> ! {
     // answer with an Echo.
     const TENANT_RAM_PAGES: usize = 256; // 1 MiB per tenant
     const TENANT_NAMES: [&str; 3] = ["rtos-a", "rtos-b", "rtos-c"];
-    unsafe {
-        arch::aarch64::gic::enable_irq(30);
-        arch::aarch64::timer::init_tick(); // 10 ms ticks — the slice clock
-    }
+    arch::aarch64::gic::enable_irq(30);
+    arch::aarch64::timer::init_tick(); // 10 ms ticks — the slice clock
 
     let mut tenants: [vm::sched::Tenant; 3] = core::array::from_fn(|i| {
         let name = TENANT_NAMES[i];
@@ -977,10 +975,8 @@ fn kmain(dtb: usize) -> ! {
             if t.parked { " (parked)" } else { "" }
         );
     }
-    unsafe {
-        arch::aarch64::timer::disarm();
-        arch::aarch64::gic::disable_irq(30);
-    }
+    arch::aarch64::timer::disarm();
+    arch::aarch64::gic::disable_irq(30);
     log::info!("phase 21: co-tenant RTOS demo complete");
 
     // ── Phase 4: Minix-style server processes ─────────────────────────────────
@@ -1245,9 +1241,7 @@ fn kmain(dtb: usize) -> ! {
 fn guest_info_state(shmem_phys: usize) -> u32 {
     const VMM_INFO_OFF: usize = 0x2000;
     const STATE_OFF: usize = 20;
-    unsafe {
-        core::ptr::read_volatile((shmem_phys as usize + VMM_INFO_OFF + STATE_OFF) as *const u32)
-    }
+    unsafe { core::ptr::read_volatile((shmem_phys + VMM_INFO_OFF + STATE_OFF) as *const u32) }
 }
 
 /// Phase 14 (temporary diagnostic): dump GIC + CPU-interface state so a
@@ -1267,7 +1261,7 @@ fn diag_dump_gic(tag: &str) {
     let cpu = crate::smp::cpu_index();
     let base = crate::arch::aarch64::machine::machine().gic_redist_base;
     let dist = crate::arch::aarch64::machine::machine().gic_dist_base;
-    let mut wb: u32 = 0;
+    let wb: u32;
     unsafe {
         core::arch::asm!(
             "mrs {d}, daif",
@@ -1280,7 +1274,7 @@ fn diag_dump_gic(tag: &str) {
             m = out(reg) mpidr,
             options(nomem, nostack)
         );
-        ctlr = core::ptr::read_volatile((dist + 0x000) as *const u32);
+        ctlr = core::ptr::read_volatile(dist as *const u32);
         isen0 = core::ptr::read_volatile((base + 0x1_0000 + 0x100) as *const u32);
         igroup0 = core::ptr::read_volatile((base + 0x1_0000 + 0x080) as *const u32);
         waker0 = core::ptr::read_volatile((base + 0x014) as *const u32);

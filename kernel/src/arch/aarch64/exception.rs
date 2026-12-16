@@ -41,7 +41,6 @@ fn esr_ec(esr: u64) -> u64 {
 }
 
 const EC_HVC64: u64 = 0x16; // HVC from AArch64
-const EC_IABT_LOWER: u64 = 0x20; // Instruction abort from lower EL
 const EC_DABT_LOWER: u64 = 0x24; // Data abort from lower EL (ARM ARM EC 0x24; 0x25 = current-EL)
 
 // ── IRQ handler ───────────────────────────────────────────────────────────────
@@ -391,7 +390,7 @@ pub extern "C" fn exception_handler(kind: u64, esr: u64, elr: u64, far: u64, fra
     raw_uart_line("ESR=", esr);
     raw_uart_line("ELR=", elr);
     raw_uart_line("FAR=", far);
-    let (ttbr0, tcr, sctlr, cur, spsr_el1): (u64, u64, u64, u64, u64);
+    let (ttbr0, _tcr, sctlr, cur, _spsr_el1): (u64, u64, u64, u64, u64);
     unsafe {
         core::arch::asm!(
             "mrs {a}, TTBR0_EL1",
@@ -400,10 +399,10 @@ pub extern "C" fn exception_handler(kind: u64, esr: u64, elr: u64, far: u64, fra
             "mrs {d}, CurrentEL",
             "mrs {e}, SPSR_EL1",
             a = out(reg) ttbr0,
-            b = out(reg) tcr,
+            b = out(reg) _tcr,
             c = out(reg) sctlr,
             d = out(reg) cur,
-            e = out(reg) spsr_el1,
+            e = out(reg) _spsr_el1,
             options(nomem, nostack)
         );
     }
